@@ -6,6 +6,8 @@ records holding decisions and migration notes.
 
 ## [Unreleased]
 
+## [1.0.0] - 2026-12-03
+
 ### Added
 
 - Shifted weak Popov reduction over owned matrices, caller-owned rows, and

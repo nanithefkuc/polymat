@@ -1,19 +1,19 @@
 [package]
 name = "polymat"
-version = "0.1.0"
+version = "1.0.0"
 edition = "2024"
 rust-version = "1.93"
 license = "MIT"
-publish = false
 description = "Matrices and modules over univariate polynomial rings over finite fields."
 repository = "https://github.com/nanithefkuc/polymat"
 readme = "README.md"
 homepage = "https://github.com/nanithefkuc/polymat"
+keywords = ["finite-field", "polynomial", "matrix", "popov", "no-std"]
 categories = ["algorithms", "mathematics", "no-std"]
 # Intentional package allowlist: the library source, the declared bench and
 # test targets, and the public doc set. Local tooling state, planning
-# notes, CI definitions, contributor guides, the benchmark harness sources
-# in `external`, and the test suite never enter `cargo package`.
+# notes, CI definitions, contributor guides, and the benchmark harness sources
+# in `external` never enter `cargo package`.
 include = [
     "src/**",
     "benches/**",

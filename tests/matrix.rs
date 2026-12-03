@@ -417,3 +417,42 @@ fn signed_empty_slice_reduces_zero_column_shapes() {
     assert_eq!(direct.shifts, vec![]);
     assert_eq!(direct.offset, 0);
 }
+
+#[test]
+fn single_row_reduction_checks_shifts_and_reports_overflow() {
+    // One row has no pair of leading positions to collide, so reduction
+    // only checks the shifted degrees; a zero entry carries no degree.
+    let mut single = matrix(1, 2, alloc::vec![poly_b(&[b(1), b(1)]), Polynomial::zero()]);
+    single.reduce_weak_popov(&[0, usize::MAX]).unwrap();
+    assert_eq!(
+        single.row(0).unwrap(),
+        alloc::vec![poly_b(&[b(1), b(1)]), Polynomial::zero()].as_slice()
+    );
+    let transform = single.reduce_weak_popov_tracked(&[0, usize::MAX]).unwrap();
+    assert_eq!(transform.shape(), (1, 1));
+    assert!(transform.entry(0, 0).unwrap().is_one());
+
+    let error = single.reduce_weak_popov(&[usize::MAX, 0]).unwrap_err();
+    assert_eq!(
+        error,
+        MatrixError::Reduction(polymat::ReduceError::DegreeOverflow {
+            degree: 1,
+            shift: usize::MAX,
+        })
+    );
+    let error = single
+        .reduce_weak_popov_tracked(&[usize::MAX, 0])
+        .unwrap_err();
+    assert_eq!(
+        error,
+        MatrixError::Reduction(polymat::ReduceError::DegreeOverflow {
+            degree: 1,
+            shift: usize::MAX,
+        })
+    );
+    assert_eq!(
+        single.row(0).unwrap(),
+        alloc::vec![poly_b(&[b(1), b(1)]), Polynomial::zero()].as_slice()
+    );
+}
+extern crate alloc;

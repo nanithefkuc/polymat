@@ -11,12 +11,11 @@ bases, simultaneous Padé relations, and Hermite/Smith normal forms.
 
 ## Installation
 
-The minimum supported Rust version is 1.93, edition 2024. Distribution runs
-through git until first publication (`publish = false`):
+The minimum supported Rust version is 1.93, edition 2024:
 
 ```toml
 [dependencies]
-polymat = { git = "https://github.com/nanithefkuc/polymat" }
+polymat = "=1.0.0"
 fgf = "=4.2.1"
 poly-ring = "=2.1.0"
 ```
@@ -26,7 +25,7 @@ plus `alloc` surface:
 
 ```toml
 [dependencies]
-polymat = { git = "https://github.com/nanithefkuc/polymat", default-features = false }
+polymat = { version = "=1.0.0", default-features = false }
 fgf = { version = "=4.2.1", default-features = false }
 poly-ring = { version = "=2.1.0", default-features = false }
 ```

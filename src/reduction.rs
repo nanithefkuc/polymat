@@ -3,6 +3,10 @@
 //! The reducer owns the Mulders–Storjohann pivot schedule without owning a
 //! polynomial representation. Consumers supply row access and one shifted row
 //! update through [`WeakPopovRow`] or [`WeakPopovBasis`].
+//!
+//! [`popov`] orders and canonicalizes reduced forms and holds the
+//! polynomial scratch they share; [`slab`] reduces through a packed byte
+//! slab.
 
 use core::cmp::Ordering;
 
@@ -11,6 +15,9 @@ use alloc::vec::Vec;
 use fgf::{Elem, FieldBuffer, FieldElem};
 
 use crate::ReduceError;
+
+pub(crate) mod popov;
+pub(crate) mod slab;
 
 /// A leading polynomial term under a caller-supplied column shift.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]

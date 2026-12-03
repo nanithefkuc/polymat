@@ -22,7 +22,7 @@ use alloc::vec::Vec;
 use fgf::{Elem, FieldBuffer, FieldElem};
 use poly_ring::poly::Polynomial;
 
-use crate::approximant::RecurrenceScratch;
+use crate::basis::approximant::RecurrenceScratch;
 use crate::matrix::{MatrixError, PolynomialMatrix};
 
 /// One confluent interpolation constraint.

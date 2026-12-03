@@ -1,7 +1,10 @@
+mod fields;
+
 mod common;
 
-use fgf::field::Field;
-use fgf::{Gf8B, Mersenne31, gf8b, mersenne31};
+use fgf::Elem;
+use fgf::prime::Mersenne31;
+use fields::Gf8B;
 use polymat::{
     PopovLeadingTerm, ReduceError, WeakPopovRow, WeakPopovScratch, weak_popov,
     weak_popov_basis_scratch,
@@ -9,15 +12,15 @@ use polymat::{
 
 use common::{IndexedBasis, Row, multiply_transform};
 
-type B = <Gf8B as Field>::Elem;
-type P = <Mersenne31 as Field>::Elem;
+type B = Elem<Gf8B>;
+type P = Elem<Mersenne31>;
 
 fn b(value: u8) -> B {
-    gf8b::Elem::from_raw(value)
+    Elem::<Gf8B>::from_raw(value)
 }
 
 fn p(value: u32) -> P {
-    mersenne31::Elem::from_raw(value)
+    Elem::<Mersenne31>::from_raw(value)
 }
 
 #[test]

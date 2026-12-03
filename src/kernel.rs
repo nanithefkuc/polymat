@@ -1,31 +1,29 @@
 //! Certified rank, kernels, membership, and exact solving over Fq\[x\].
 //!
-//! Every routine reduces a copy of its input to shifted weak Popov form
-//! with an explicit unimodular witness `U` satisfying `U * A = R`. Zero rows
-//! of `R` mark the kernel generators: the matching rows of `U` span the
-//! left kernel, whose dimension plus the nonzero-row count equals the row
-//! count. Right kernels and column solves transpose through the same
-//! primitive; rank is over Fq(x) while every witness carries Fq[x]
-//! coefficients.
+//! Tracked reduction produces `U * A = R` with `U` unimodular. Rows of `U`
+//! matching zero rows of `R` span the left kernel. Kernel shifts index the
+//! returned vectors' coordinates: input rows for the left kernel, input
+//! columns for the right kernel. Right kernels and column solves transpose
+//! through the row operations; rank is over Fq(x), while witnesses carry
+//! Fq[x] coefficients. Reduced-input queries state their own preconditions.
 
 use alloc::vec::Vec;
 
-use fgf::field::Elem;
-use fgf::kernel::FieldKernels;
-use poly_ring::Polynomial;
+use fgf::{Elem, FieldBuffer, FieldElem};
+use poly_ring::poly::Polynomial;
 
 use crate::matrix::{MatrixError, PolynomialMatrix};
 
 /// Row-module membership of `target` in the rows of `basis`.
 #[derive(Debug, Clone)]
-pub struct MembershipWitness<F: FieldKernels> {
+pub struct MembershipWitness<F: FieldBuffer> {
     /// Coefficients with `sum_i quotients[i] * basis[i] == target`.
     pub quotients: Vec<Polynomial<F>>,
 }
 
 /// A polynomial solution of `matrix * solution == target`.
 #[derive(Debug, Clone)]
-pub struct ExactSolution<F: FieldKernels> {
+pub struct ExactSolution<F: FieldBuffer> {
     /// One particular polynomial solution.
     pub particular: Vec<Polynomial<F>>,
     /// Basis of the complete right-kernel module; empty when the solution
@@ -33,29 +31,75 @@ pub struct ExactSolution<F: FieldKernels> {
     pub kernel: PolynomialMatrix<F>,
 }
 
-impl<F: FieldKernels> PolynomialMatrix<F> {
+impl<F: FieldBuffer> PolynomialMatrix<F> {
     /// Returns the rank over Fq(x): the count of nonzero rows after
     /// shifted weak Popov reduction.
     ///
     /// # Errors
     ///
-    /// Returns the same errors as [`PolynomialMatrix::reduce_weak_popov`].
+    /// Returns [`MatrixError::ShiftCount`] unless `shifts` has one entry per
+    /// input column, [`MatrixError::Reduction`] for reducer failures, and
+    /// [`MatrixError::Polynomial`] for polynomial row-update failures.
     pub fn rank_weak_popov(&self, shifts: &[usize]) -> Result<usize, MatrixError> {
         let mut reduced = self.clone();
         reduced.reduce_weak_popov(shifts)?;
         Ok(reduced.nonzero_row_count())
     }
 
-    /// Returns the shifted leading column of every row, or `None` for a
-    /// zero row.
+    /// Returns the shifted row degree of every row, or `None` for a zero
+    /// row: the maximum of `degree + shift` over the row entries.
     ///
     /// The input must already be reduced; the query reads leading terms
     /// without verifying that precondition.
-    #[must_use]
-    pub fn reduced_leading_columns(&self, shifts: &[usize]) -> Vec<Option<usize>> {
-        (0..self.shape().0)
-            .map(|row| self.unchecked_leading_column(row, shifts))
-            .collect()
+    ///
+    /// # Errors
+    ///
+    /// Returns [`MatrixError::ShiftCount`] when `shifts` does not hold
+    /// exactly one entry per column, or the reduction error when a
+    /// `degree + shift` sum overflows `usize`.
+    pub fn shifted_row_degrees(&self, shifts: &[usize]) -> Result<Vec<Option<usize>>, MatrixError> {
+        let (_, columns) = self.shape();
+        if shifts.len() != columns {
+            return Err(MatrixError::ShiftCount {
+                columns,
+                shifts: shifts.len(),
+            });
+        }
+        let mut degrees = Vec::with_capacity(self.shape().0);
+        for row in 0..self.shape().0 {
+            degrees.push(self.checked_shifted_row_degree(row, shifts)?);
+        }
+        Ok(degrees)
+    }
+
+    /// Returns the `(column, shifted degree)` pivot of every row, or `None`
+    /// for a zero row.
+    ///
+    /// The input must already be reduced; the query reads leading terms
+    /// without verifying that precondition. Minimal-row selection for a
+    /// consuming algorithm belongs to the engine.
+    ///
+    /// # Errors
+    ///
+    /// Returns [`MatrixError::ShiftCount`] when `shifts` does not hold
+    /// exactly one entry per column, or the reduction error when a
+    /// `degree + shift` sum overflows `usize`.
+    pub fn pivot_profile(
+        &self,
+        shifts: &[usize],
+    ) -> Result<Vec<Option<(usize, usize)>>, MatrixError> {
+        let (_, columns) = self.shape();
+        if shifts.len() != columns {
+            return Err(MatrixError::ShiftCount {
+                columns,
+                shifts: shifts.len(),
+            });
+        }
+        let mut profile = Vec::with_capacity(self.shape().0);
+        for row in 0..self.shape().0 {
+            profile.push(self.checked_leading_key(row, shifts)?);
+        }
+        Ok(profile)
     }
 
     /// Returns a basis of the left kernel: every row `k` of the output
@@ -65,18 +109,29 @@ impl<F: FieldKernels> PolynomialMatrix<F> {
     /// `m` is the input row count; it is empty when the rows are
     /// independent. Completeness is certified by the tracked reduction:
     /// `U * A = R` with `U` unimodular, so the rows of `U` matching zero
-    /// rows of `R` generate the entire kernel.
+    /// rows of `R` generate the entire kernel. The generators reduce to
+    /// shifted weak Popov form under `shifts`, which carries one entry
+    /// per kernel coordinate (`m` entries).
     ///
     /// # Errors
     ///
-    /// Returns the same errors as
+    /// Returns [`MatrixError::ShiftCount`] when `shifts` does not hold
+    /// exactly one entry per input row, plus the same reduction errors as
     /// [`PolynomialMatrix::reduce_weak_popov_tracked`].
     pub fn left_kernel_weak_popov(
         &self,
         shifts: &[usize],
     ) -> Result<PolynomialMatrix<F>, MatrixError> {
+        let rows = self.shape().0;
+        if shifts.len() != rows {
+            return Err(MatrixError::ShiftCount {
+                columns: rows,
+                shifts: shifts.len(),
+            });
+        }
         let mut reduced = self.clone();
-        let transform = reduced.reduce_weak_popov_tracked(shifts)?;
+        let reduction_shifts = alloc::vec![0; self.shape().1];
+        let transform = reduced.reduce_weak_popov_tracked(&reduction_shifts)?;
         let mut generators = Vec::new();
         for row in 0..reduced.shape().0 {
             if reduced.row_is_zero(row) {
@@ -89,62 +144,127 @@ impl<F: FieldKernels> PolynomialMatrix<F> {
             return PolynomialMatrix::zeros(0, self.shape().0);
         }
         let rows_out = generators.len() / self.shape().0.max(1);
-        PolynomialMatrix::from_entries(rows_out, self.shape().0, generators)
+        let mut kernel = PolynomialMatrix::from_entries(rows_out, self.shape().0, generators)?;
+        kernel.reduce_weak_popov(shifts)?;
+        Ok(kernel)
     }
 
-    /// Returns a basis of the right kernel: every column `n` of the output
-    /// satisfies `self * n == 0`, returned as rows of the transposed
-    /// problem. The transpose carries zero shifts: column operations on the
-    /// input are row operations on the transpose with no column weighting.
-    /// The `shifts` argument is ignored; any length and value is accepted
-    /// without effect.
+    /// Returns right-kernel vectors stored as rows of the output.
+    ///
+    /// Each output row transposes to a column vector annihilated by `self`.
     ///
     /// The output has one row per kernel generator and `n` columns, where
     /// `n` is the input column count; it is empty when the columns are
-    /// independent.
+    /// independent. The generators reduce under `shifts`, which carries
+    /// one entry per kernel coordinate (`n` entries).
     ///
     /// # Errors
     ///
     /// Returns the same errors as [`PolynomialMatrix::left_kernel_weak_popov`].
     pub fn right_kernel_weak_popov(
         &self,
-        _shifts: &[usize],
+        shifts: &[usize],
     ) -> Result<PolynomialMatrix<F>, MatrixError> {
         let transposed = self.transposed()?;
-        let column_shifts = alloc::vec![0; self.shape().0];
-        transposed.left_kernel_weak_popov(&column_shifts)
+        transposed.left_kernel_weak_popov(shifts)
     }
 
-    /// Reduces `target` against the nonzero rows of an already reduced
-    /// basis, returning polynomial quotients with
-    /// `sum_i quotients[i] * self[i] == target`.
+    /// Returns polynomial quotients with `sum_i quotients[i] * self[i] ==
+    /// target` for arbitrary generator rows, or `Ok(None)` when `target`
+    /// lies outside the generated row module.
     ///
-    /// The input must already be in shifted weak Popov form under `shifts`;
-    /// the routine reads leading terms without verifying that precondition.
-    /// Each step cancels the target leading term against the pivot in the
-    /// same column when the pivot degree permits a polynomial multiple, and
-    /// strictly decreases the target leading monomial. A nonzero
-    /// unreducible remainder proves non-membership.
+    /// The routine reduces a copy of the input with a tracked transform
+    /// `U * A = R`, runs the reduced-basis membership below, and maps the
+    /// reduced quotients back through `U` to the original row order. Use
+    /// [`PolynomialMatrix::membership_reduced_weak_popov`] when the caller
+    /// already holds a reduction.
     ///
     /// # Errors
     ///
-    /// Returns [`MatrixError::GeometryOverflow`] when `target` has the wrong
-    /// length or no pivot cancels its leading term, plus polynomial errors.
+    /// Returns [`MatrixError::DimensionMismatch`] when `target` has the
+    /// wrong length, plus shift, polynomial, and reduction errors.
     pub fn membership_weak_popov(
         &self,
         target: &[Polynomial<F>],
         shifts: &[usize],
-    ) -> Result<MembershipWitness<F>, MatrixError> {
+    ) -> Result<Option<MembershipWitness<F>>, MatrixError> {
         let (rows, columns) = self.shape();
         if target.len() != columns {
-            return Err(MatrixError::GeometryOverflow {
+            return Err(MatrixError::DimensionMismatch {
                 context: "membership target length",
+                expected: columns,
+                found: target.len(),
+            });
+        }
+        let mut reduced = self.clone();
+        let transform = reduced.reduce_weak_popov_tracked(shifts)?;
+        let Some(reduced_witness) = reduced.membership_reduced_weak_popov(target, shifts)? else {
+            return Ok(None);
+        };
+        let mut quotients = alloc::vec![Polynomial::zero(); rows];
+        for (index, quotient) in reduced_witness.quotients.iter().enumerate() {
+            if quotient.is_zero() {
+                continue;
+            }
+            for (column, slot) in quotients.iter_mut().enumerate().take(rows) {
+                let entry = transform.entry(index, column).cloned().unwrap_or_default();
+                if entry.is_zero() {
+                    continue;
+                }
+                let contribution = entry.multiply(quotient)?;
+                slot.add_assign(&contribution)?;
+            }
+        }
+        Ok(Some(MembershipWitness { quotients }))
+    }
+
+    /// Reduces `target` against the nonzero rows of an already reduced
+    /// basis, returning polynomial quotients with
+    /// `sum_i quotients[i] * self[i] == target`, or `Ok(None)` when the
+    /// remainder cannot be reduced and the target lies outside the
+    /// generated row module.
+    ///
+    /// The input must be in shifted weak Popov form under `shifts`; the
+    /// routine checks the shift count and the form before reading leading
+    /// terms. Each step cancels the target leading term against the pivot
+    /// in the same column when the pivot degree permits a polynomial
+    /// multiple, and strictly decreases the target leading monomial.
+    ///
+    /// # Errors
+    ///
+    /// Returns [`MatrixError::ShiftCount`] when `shifts` does not hold one
+    /// entry per column, [`MatrixError::NotWeakPopov`] when `self` is not
+    /// in shifted weak Popov form under `shifts`,
+    /// [`MatrixError::DimensionMismatch`] when `target` has the wrong
+    /// length, and [`MatrixError::Polynomial`] for polynomial failures.
+    pub fn membership_reduced_weak_popov(
+        &self,
+        target: &[Polynomial<F>],
+        shifts: &[usize],
+    ) -> Result<Option<MembershipWitness<F>>, MatrixError> {
+        let (rows, columns) = self.shape();
+        if shifts.len() != columns {
+            return Err(MatrixError::ShiftCount {
+                columns,
+                shifts: shifts.len(),
+            });
+        }
+        if !self.is_weak_popov(shifts) {
+            return Err(MatrixError::NotWeakPopov);
+        }
+        if target.len() != columns {
+            return Err(MatrixError::DimensionMismatch {
+                context: "membership target length",
+                expected: columns,
+                found: target.len(),
             });
         }
         let pivots = self.row_pivots(shifts);
         let mut remainder: Vec<Polynomial<F>> = target.to_vec();
         let mut quotients: Vec<Polynomial<F>> = alloc::vec![Polynomial::zero(); rows];
         while let Some((column, degree, coefficient)) = leading_at(&remainder, shifts) {
+            // A leading term that no pivot can cancel leaves the remainder
+            // unreduced, which proves non-membership.
             let Some((pivot, pivot_degree, pivot_coefficient)) = pivots.iter().find_map(|pivot| {
                 (pivot.column == column && pivot.degree <= degree).then_some((
                     pivot.row,
@@ -152,9 +272,7 @@ impl<F: FieldKernels> PolynomialMatrix<F> {
                     pivot.coefficient,
                 ))
             }) else {
-                return Err(MatrixError::GeometryOverflow {
-                    context: "membership irreducible remainder",
-                });
+                break;
             };
             let ratio = coefficient.mul(pivot_coefficient.inv());
             let shift = degree - pivot_degree;
@@ -162,8 +280,8 @@ impl<F: FieldKernels> PolynomialMatrix<F> {
             // The quotient accumulates +ratio * x^shift while the remainder
             // subtracts it; the reducer's cancelling scalar is its negation.
             let scale = ratio.neg();
-            let unit =
-                Polynomial::from_coefficients(&[F::Elem::ONE]).map_err(MatrixError::Polynomial)?;
+            let unit = Polynomial::from_coefficients(&[Elem::<F>::ONE])
+                .map_err(MatrixError::Polynomial)?;
             let mut term = Polynomial::zero();
             term.add_scaled_shifted_assign(ratio, &unit, shift)?;
             quotients[pivot].add_assign(&term)?;
@@ -171,27 +289,27 @@ impl<F: FieldKernels> PolynomialMatrix<F> {
                 entry.add_scaled_shifted_assign(scale, &pivot_row[column], shift)?;
             }
         }
-        for entry in &remainder {
-            if !entry.is_zero() {
-                return Err(MatrixError::GeometryOverflow {
-                    context: "membership irreducible remainder",
-                });
-            }
+        if remainder.iter().any(|entry| !entry.is_zero()) {
+            return Ok(None);
         }
-        Ok(MembershipWitness { quotients })
+        Ok(Some(MembershipWitness { quotients }))
     }
 
     /// Solves `self * solution == target` over Fq\[x\].
     ///
     /// Returns a particular polynomial solution plus the complete
-    /// right-kernel basis. The equation `x z == 1` has no polynomial
-    /// solution and reports non-membership; `x z == x` solves with `1`.
-    /// The `shifts` argument drives only the returned kernel; the solve
-    /// itself reduces the transpose under zero shifts.
+    /// right-kernel basis, or `Ok(None)` when no polynomial solution
+    /// exists. The equation `x z == 1` has no polynomial solution and
+    /// reports `Ok(None)`; `x z == x` solves with `1`. The `shifts`
+    /// argument drives only the returned kernel; the solve itself reduces
+    /// the transpose under zero shifts.
     ///
     /// # Errors
-    /// Returns the same errors as [`PolynomialMatrix::membership_weak_popov`]
-    /// and [`PolynomialMatrix::right_kernel_weak_popov`].
+    ///
+    /// Returns [`MatrixError::DimensionMismatch`] when `target` has the
+    /// wrong length, plus the shift, polynomial, and reduction errors of
+    /// [`PolynomialMatrix::membership_reduced_weak_popov`] and
+    /// [`PolynomialMatrix::right_kernel_weak_popov`].
     ///
     /// # Panics
     ///
@@ -202,11 +320,13 @@ impl<F: FieldKernels> PolynomialMatrix<F> {
         &self,
         target: &[Polynomial<F>],
         shifts: &[usize],
-    ) -> Result<ExactSolution<F>, MatrixError> {
+    ) -> Result<Option<ExactSolution<F>>, MatrixError> {
         let (rows, _) = self.shape();
         if target.len() != rows {
-            return Err(MatrixError::GeometryOverflow {
+            return Err(MatrixError::DimensionMismatch {
                 context: "solve target length",
+                expected: rows,
+                found: target.len(),
             });
         }
         // Column solve `A z = b` is row membership in the transpose: with
@@ -220,7 +340,9 @@ impl<F: FieldKernels> PolynomialMatrix<F> {
         let mut reduced = transposed;
         let row_shifts = alloc::vec![0; rows];
         let transform = reduced.reduce_weak_popov_tracked(&row_shifts)?;
-        let witness = reduced.membership_weak_popov(target, &row_shifts)?;
+        let Some(witness) = reduced.membership_reduced_weak_popov(target, &row_shifts)? else {
+            return Ok(None);
+        };
         assert_eq!(witness.quotients.len(), columns);
         let mut particular = alloc::vec![Polynomial::zero(); columns];
         for (index, quotient) in witness.quotients.iter().enumerate() {
@@ -237,7 +359,7 @@ impl<F: FieldKernels> PolynomialMatrix<F> {
             }
         }
         let kernel = self.right_kernel_weak_popov(shifts)?;
-        Ok(ExactSolution { particular, kernel })
+        Ok(Some(ExactSolution { particular, kernel }))
     }
 
     fn nonzero_row_count(&self) -> usize {
@@ -251,7 +373,35 @@ impl<F: FieldKernels> PolynomialMatrix<F> {
         (0..columns).all(|column| self.entry(row, column).is_none_or(Polynomial::is_zero))
     }
 
-    fn unchecked_leading_column(&self, row: usize, shifts: &[usize]) -> Option<usize> {
+    fn checked_shifted_row_degree(
+        &self,
+        row: usize,
+        shifts: &[usize],
+    ) -> Result<Option<usize>, MatrixError> {
+        let (_, columns) = self.shape();
+        let mut best: Option<usize> = None;
+        for (column, &shift) in shifts.iter().enumerate().take(columns) {
+            let Some(entry) = self.entry(row, column) else {
+                continue;
+            };
+            let Some(degree) = entry.degree() else {
+                continue;
+            };
+            let shifted = degree.checked_add(shift).ok_or(MatrixError::Reduction(
+                crate::ReduceError::DegreeOverflow { degree, shift },
+            ))?;
+            if best.is_none_or(|current| shifted > current) {
+                best = Some(shifted);
+            }
+        }
+        Ok(best)
+    }
+
+    fn checked_leading_key(
+        &self,
+        row: usize,
+        shifts: &[usize],
+    ) -> Result<Option<(usize, usize)>, MatrixError> {
         let (_, columns) = self.shape();
         let mut best: Option<(usize, usize)> = None;
         for (column, &shift) in shifts.iter().enumerate().take(columns) {
@@ -261,22 +411,22 @@ impl<F: FieldKernels> PolynomialMatrix<F> {
             let Some(degree) = entry.degree() else {
                 continue;
             };
-            let Some(shifted) = degree.checked_add(shift) else {
-                continue;
-            };
+            let shifted = degree.checked_add(shift).ok_or(MatrixError::Reduction(
+                crate::ReduceError::DegreeOverflow { degree, shift },
+            ))?;
             if best.is_none_or(|(best_column, current)| (shifted, column) > (current, best_column))
             {
                 best = Some((column, shifted));
             }
         }
-        best.map(|(column, _)| column)
+        Ok(best)
     }
 
     fn row_pivots(&self, shifts: &[usize]) -> Vec<RowPivot<F>> {
         let (rows, columns) = self.shape();
         let mut pivots = Vec::new();
         for row in 0..rows {
-            let mut best: Option<(usize, usize, F::Elem)> = None;
+            let mut best: Option<(usize, usize, Elem<F>)> = None;
             for (column, &shift) in shifts.iter().enumerate().take(columns) {
                 let Some(entry) = self.entry(row, column) else {
                     continue;
@@ -320,18 +470,18 @@ impl<F: FieldKernels> PolynomialMatrix<F> {
     }
 }
 
-struct RowPivot<F: FieldKernels> {
+struct RowPivot<F: FieldBuffer> {
     row: usize,
     column: usize,
     degree: usize,
-    coefficient: F::Elem,
+    coefficient: Elem<F>,
 }
 
-fn leading_at<F: FieldKernels>(
+fn leading_at<F: FieldBuffer>(
     row: &[Polynomial<F>],
     shifts: &[usize],
-) -> Option<(usize, usize, F::Elem)> {
-    let mut best: Option<(usize, usize, F::Elem)> = None;
+) -> Option<(usize, usize, Elem<F>)> {
+    let mut best: Option<(usize, usize, Elem<F>)> = None;
     for (column, entry) in row.iter().enumerate() {
         let Some(&shift) = shifts.get(column) else {
             continue;

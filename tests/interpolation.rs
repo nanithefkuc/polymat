@@ -1,17 +1,20 @@
-use fgf::field::{Elem, Field};
-use fgf::{Gf8B, Mersenne31, gf8b, mersenne31};
-use poly_ring::Polynomial;
+mod fields;
+
+use fgf::prime::Mersenne31;
+use fgf::{Elem, FieldElem};
+use fields::Gf8B;
+use poly_ring::poly::Polynomial;
 use polymat::{InterpolationConstraint, PolynomialMatrix};
 
-type B = <Gf8B as Field>::Elem;
-type P = <Mersenne31 as Field>::Elem;
+type B = Elem<Gf8B>;
+type P = Elem<Mersenne31>;
 
 fn b(value: u8) -> B {
-    gf8b::Elem::from_raw(value)
+    Elem::<Gf8B>::from_raw(value)
 }
 
 fn p(value: u32) -> P {
-    mersenne31::Elem::from_raw(value)
+    Elem::<Mersenne31>::from_raw(value)
 }
 
 fn poly_b(coefficients: &[B]) -> Polynomial<Gf8B> {
@@ -22,7 +25,7 @@ fn poly_p(coefficients: &[P]) -> Polynomial<Mersenne31> {
     Polynomial::from_coefficients(coefficients).unwrap()
 }
 
-fn hasse_satisfies<F: fgf::kernel::FieldKernels>(
+fn hasse_satisfies<F: fgf::FieldBuffer>(
     basis: &PolynomialMatrix<F>,
     input: &PolynomialMatrix<F>,
     constraints: &[InterpolationConstraint<F>],
@@ -169,7 +172,7 @@ fn scalar_pade_satisfies_equation_and_bounds() {
     }
     // Denominator-degenerate: order 1 with denominator degree 1 selects
     // the [0/x] row (numerator zero, denominator x), which still satisfies
-    // the equation without claiming a decoder verdict.
+    // the equation without claiming anything about decodability.
     let degenerate = PolynomialMatrix::<Gf8B>::pade_relation(&series, 1, 1).unwrap();
     assert!(degenerate.numerator.is_zero());
     assert_eq!(degenerate.denominator, poly_b(&[b(0), b(1)]));
@@ -195,6 +198,7 @@ fn simultaneous_and_hermite_pade_hold() {
     assert_eq!(relation.denominator.degree(), Some(1));
     let relations =
         PolynomialMatrix::<Gf8B>::simultaneous_pade(&[first.clone(), second.clone()], 3, 1)
+            .unwrap()
             .unwrap();
     assert_eq!(relations.len(), 2);
     for (series, relation) in [first, second].into_iter().zip(&relations) {
@@ -211,7 +215,9 @@ fn simultaneous_and_hermite_pade_hold() {
     // relation annihilating the series: series[0]*r[0] + series[1]*r[1]
     // vanishes mod x^2.
     let series = alloc::vec![poly_b(&[b(1)]), poly_b(&[b(0), b(1)])];
-    let relation = PolynomialMatrix::<Gf8B>::hermite_pade(&series, 2, &[1, 2]).unwrap();
+    let relation = PolynomialMatrix::<Gf8B>::hermite_pade(&series, 2, &[1, 2])
+        .unwrap()
+        .unwrap();
     assert_eq!(relation.len(), 2);
     for (entry, &bound) in relation.iter().zip(&[1, 2]) {
         assert!(entry.degree().is_none_or(|degree| degree < bound));
@@ -229,14 +235,38 @@ fn simultaneous_and_hermite_pade_hold() {
 }
 
 #[test]
+fn unsatisfiable_pade_systems_report_ok_none() {
+    // Numerators below `bound = order - denominator_degree = 2` pin the
+    // denominator coefficients `d[0..4]` to zero for the series `x` and
+    // `1+x^2`, so every basis row with a bounded numerator carries a zero
+    // denominator and the system reports `Ok(None)`.
+    let first = poly_b(&[b(0), b(1)]);
+    let second = poly_b(&[b(1), b(0), b(1)]);
+    let relations = PolynomialMatrix::<Gf8B>::simultaneous_pade(&[first, second], 4, 2).unwrap();
+    assert!(relations.is_none());
+    // The constant series at order 1 with degree bound 1 annihilates only
+    // through x, whose degree exhausts the bound: no compliant relation.
+    let series = alloc::vec![poly_b(&[b(1)])];
+    let relation = PolynomialMatrix::<Gf8B>::hermite_pade(&series, 1, &[1]).unwrap();
+    assert!(relation.is_none());
+}
+
+#[test]
 fn shift_and_column_rejections_cover_error_arms() {
+    use polymat::MatrixError;
     let input = PolynomialMatrix::from_entries(1, 1, alloc::vec![poly_b(&[b(1)])]).unwrap();
     let constraints = alloc::vec![InterpolationConstraint::new(b(0), 0, 1)];
     assert!(input.interpolation_basis(&constraints, &[]).is_err());
-    assert!(
-        input
-            .interpolation_moduli(&[InterpolationConstraint::new(b(0), 3, 1)])
-            .is_err()
+    let error = input
+        .interpolation_moduli(&[InterpolationConstraint::new(b(0), 3, 1)])
+        .unwrap_err();
+    assert_eq!(
+        error,
+        MatrixError::DimensionMismatch {
+            context: "interpolation constraint column",
+            expected: 1,
+            found: 3,
+        }
     );
     // Zero-multiplicity constraints impose nothing: identity with zero count.
     let idle = alloc::vec![InterpolationConstraint::new(b(0), 0, 0)];
@@ -244,7 +274,12 @@ fn shift_and_column_rejections_cover_error_arms() {
     assert_eq!(result.basis, PolynomialMatrix::identity(1).unwrap());
     assert_eq!(result.independent_constraints, 0);
     // Empty series rejected across Padé constructors.
-    assert!(PolynomialMatrix::<Gf8B>::simultaneous_pade(&[], 3, 1).is_err());
+    assert_eq!(
+        PolynomialMatrix::<Gf8B>::simultaneous_pade(&[], 3, 1).unwrap_err(),
+        MatrixError::EmptyInput {
+            context: "simultaneous-pade empty series",
+        }
+    );
     // Formerly singular-block data under the old `[0, bound]` shifts now
     // selects under the balanced shifts: the Hankel determinant is
     // nonzero and the minimum-shifted-degree row carries the exact
@@ -254,6 +289,82 @@ fn shift_and_column_rejections_cover_error_arms() {
     assert_eq!(relation.denominator.degree(), Some(1));
     let product = singular.multiply(&relation.denominator).unwrap();
     let mut residual = relation.numerator.clone();
+    residual.sub_assign(&product).unwrap();
+    for coefficient in 0..3 {
+        assert!(residual.coefficient(coefficient).is_zero());
+    }
+}
+
+#[test]
+fn zero_series_selects_minimum_bounded_row() {
+    // Zero series at order 2: the minimum shifted-degree basis row with
+    // a nonzero denominator and bounded numerator wins; the contract
+    // bounds the denominator degree above rather than requiring it
+    // exactly, since exact degrees are decoder policy in engines.
+    let series = Polynomial::zero();
+    let relation = PolynomialMatrix::<Gf8B>::pade_relation(&series, 2, 1).unwrap();
+    assert!(!relation.denominator.is_zero());
+    assert!(
+        relation
+            .denominator
+            .degree()
+            .is_some_and(|degree| degree <= 1)
+    );
+    assert!(relation.numerator.is_zero());
+    let product = series.multiply(&relation.denominator).unwrap();
+    let mut residual = relation.numerator.clone();
+    residual.sub_assign(&product).unwrap();
+    for coefficient in 0..2 {
+        assert!(residual.coefficient(coefficient).is_zero());
+    }
+    let relations = PolynomialMatrix::<Gf8B>::simultaneous_pade(&[series], 2, 1)
+        .unwrap()
+        .unwrap();
+    assert_eq!(relations.len(), 1);
+    assert!(!relations[0].denominator.is_zero());
+    assert!(
+        relations[0]
+            .denominator
+            .degree()
+            .is_some_and(|degree| degree <= 1)
+    );
+    assert!(relations[0].numerator.is_zero());
+}
+
+#[test]
+fn zero_denominator_never_counts_as_degree_zero() {
+    // Exact degree zero requires a nonzero constant denominator: the
+    // all-zero combination is not a relation even though its numerator
+    // bounds hold. A nonzero series still selects a unit denominator.
+    let series = poly_b(&[b(1), b(1)]);
+    let relation = PolynomialMatrix::<Gf8B>::pade_relation(&series, 2, 0).unwrap();
+    assert_eq!(relation.denominator.degree(), Some(0));
+    assert!(!relation.denominator.is_zero());
+    let product = series.multiply(&relation.denominator).unwrap();
+    let mut residual = relation.numerator.clone();
+    residual.sub_assign(&product).unwrap();
+    for coefficient in 0..2 {
+        assert!(residual.coefficient(coefficient).is_zero());
+    }
+}
+
+#[test]
+fn scalar_pade_matches_singleton_simultaneous_shape() {
+    // The scalar constructor shares the singleton simultaneous path: same
+    // orientation (series coordinate first, shared coordinate last) and
+    // the same selected relation on identical input.
+    let series = poly_b(&[b(1), b(2), b(3)]);
+    let scalar = PolynomialMatrix::<Gf8B>::pade_relation(&series, 3, 1).unwrap();
+    let singleton =
+        PolynomialMatrix::<Gf8B>::simultaneous_pade(core::slice::from_ref(&series), 3, 1)
+            .unwrap()
+            .unwrap();
+    assert_eq!(singleton.len(), 1);
+    assert_eq!(scalar.numerator, singleton[0].numerator);
+    assert_eq!(scalar.denominator, singleton[0].denominator);
+    assert_eq!(scalar.denominator.degree(), Some(1));
+    let product = series.multiply(&scalar.denominator).unwrap();
+    let mut residual = scalar.numerator.clone();
     residual.sub_assign(&product).unwrap();
     for coefficient in 0..3 {
         assert!(residual.coefficient(coefficient).is_zero());

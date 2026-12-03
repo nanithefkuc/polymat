@@ -15,26 +15,53 @@
 
 use alloc::vec::Vec;
 
-use fgf::field::Elem;
-use fgf::kernel::FieldKernels;
-use poly_ring::Polynomial;
+use fgf::{Elem, FieldBuffer, FieldElem};
+use poly_ring::poly::Polynomial;
 
 use crate::ReduceError;
 use crate::matrix::{MatrixError, PolynomialMatrix};
 
-impl<F: FieldKernels> PolynomialMatrix<F> {
+/// Reusable polynomial buffers for division and product temporaries.
+///
+/// Each buffer retains capacity across uses; contents carry no meaning between
+/// calls.
+pub(crate) struct PolynomialScratch<F: FieldBuffer> {
+    /// Quotient of the latest [`Polynomial::div_rem_into`].
+    pub(crate) quotient: Polynomial<F>,
+    /// Remainder of the latest [`Polynomial::div_rem_into`].
+    pub(crate) remainder: Polynomial<F>,
+    /// Product temporary.
+    pub(crate) product: Polynomial<F>,
+    /// Accumulator for sums of products.
+    pub(crate) sum: Polynomial<F>,
+}
+
+impl<F: FieldBuffer> Default for PolynomialScratch<F> {
+    fn default() -> Self {
+        Self {
+            quotient: Polynomial::zero(),
+            remainder: Polynomial::zero(),
+            product: Polynomial::zero(),
+            sum: Polynomial::zero(),
+        }
+    }
+}
+
+impl<F: FieldBuffer> PolynomialMatrix<F> {
     /// Sorts nonzero rows by increasing shifted leading column, zero rows
     /// last, returning the row permutation applied.
     ///
     /// The input must already be in shifted weak Popov form under `shifts`;
     /// the routine reads leading terms without verifying that precondition.
-    /// The permutation maps new positions to old rows: `result[i]` holds
-    /// the old row now at position `i`.
+    /// The permutation maps output positions to input rows: `result[i]`
+    /// identifies the input row at output position `i`.
     ///
     /// # Errors
     ///
-    /// Returns [`MatrixError::ShiftCount`] when `shifts` does not hold
-    /// exactly one entry per column.
+    /// Returns [`MatrixError::ShiftCount`] unless there is one shift per
+    /// column, [`MatrixError::Reduction`] wrapping
+    /// [`ReduceError::DegreeOverflow`] for shifted-degree overflow, and
+    /// [`MatrixError::IndexOutOfBounds`] for invalid row-copy coordinates.
     pub fn order_weak_popov(&mut self, shifts: &[usize]) -> Result<Vec<usize>, MatrixError> {
         if shifts.len() != self.shape().1 {
             return Err(MatrixError::ShiftCount {
@@ -177,7 +204,7 @@ impl<F: FieldKernels> PolynomialMatrix<F> {
                 continue;
             };
             let pivot_entry = self.entry(pivot, pivot_column).cloned().unwrap_or_default();
-            if pivot_entry.leading_coefficient() != Some(F::Elem::ONE) {
+            if pivot_entry.leading_coefficient() != Some(Elem::<F>::ONE) {
                 return false;
             }
             let Some(pivot_degree) = pivot_entry.degree() else {
@@ -251,8 +278,9 @@ impl<F: FieldKernels> PolynomialMatrix<F> {
     }
 
     fn canonicalize_popov(&mut self, shifts: &[usize]) -> Result<(), MatrixError> {
+        let mut scratch = PolynomialScratch::default();
         loop {
-            let (rows, columns) = self.shape();
+            let (rows, _) = self.shape();
             let mut pivots: Vec<(usize, usize, usize)> = Vec::new();
             for row in 0..rows {
                 if let Some((shifted, column)) = self.leading_key(row, shifts)? {
@@ -277,15 +305,12 @@ impl<F: FieldKernels> PolynomialMatrix<F> {
             // Column reduction: eliminate entries at or above pivot degree.
             let mut reduced = false;
             for &(pivot, pivot_column, pivot_degree) in &pivots {
-                let pivot_row: Vec<Polynomial<F>> = (0..columns)
-                    .map(|column| self.entry(pivot, column).cloned().unwrap_or_default())
-                    .collect();
-                let Some(divisor) = ({
-                    let entry = self.entry(pivot, pivot_column).cloned().unwrap_or_default();
-                    if entry.is_zero() { None } else { Some(entry) }
-                }) else {
+                if self
+                    .entry(pivot, pivot_column)
+                    .is_none_or(Polynomial::is_zero)
+                {
                     continue;
-                };
+                }
                 for row in 0..rows {
                     if row == pivot {
                         continue;
@@ -295,9 +320,8 @@ impl<F: FieldKernels> PolynomialMatrix<F> {
                         pivot,
                         pivot_column,
                         pivot_degree,
-                        &pivot_row,
-                        &divisor,
                         None,
+                        &mut scratch,
                     )? {
                         reduced = true;
                     }
@@ -331,8 +355,9 @@ impl<F: FieldKernels> PolynomialMatrix<F> {
         shifts: &[usize],
         transform: &mut PolynomialMatrix<F>,
     ) -> Result<(), MatrixError> {
+        let mut scratch = PolynomialScratch::default();
         loop {
-            let (rows, columns) = self.shape();
+            let (rows, _) = self.shape();
             let mut pivots: Vec<(usize, usize, usize)> = Vec::new();
             for row in 0..rows {
                 if let Some((_, column)) = self.leading_key(row, shifts)? {
@@ -354,11 +379,10 @@ impl<F: FieldKernels> PolynomialMatrix<F> {
             }
             let mut reduced = false;
             for &(pivot, pivot_column, pivot_degree) in &pivots {
-                let pivot_row: Vec<Polynomial<F>> = (0..columns)
-                    .map(|column| self.entry(pivot, column).cloned().unwrap_or_default())
-                    .collect();
-                let divisor = self.entry(pivot, pivot_column).cloned().unwrap_or_default();
-                if divisor.is_zero() {
+                if self
+                    .entry(pivot, pivot_column)
+                    .is_none_or(Polynomial::is_zero)
+                {
                     continue;
                 }
                 for row in 0..rows {
@@ -370,9 +394,8 @@ impl<F: FieldKernels> PolynomialMatrix<F> {
                         pivot,
                         pivot_column,
                         pivot_degree,
-                        &pivot_row,
-                        &divisor,
                         Some(transform),
+                        &mut scratch,
                     )? {
                         reduced = true;
                     }
@@ -390,7 +413,7 @@ impl<F: FieldKernels> PolynomialMatrix<F> {
     ///
     /// # Errors
     ///
-    /// Returns [`MatrixError::GeometryOverflow`] for out-of-bounds pivot
+    /// Returns [`MatrixError::IndexOutOfBounds`] for out-of-bounds pivot
     /// coordinates.
     fn scale_pivot_monic(
         &mut self,
@@ -402,7 +425,7 @@ impl<F: FieldKernels> PolynomialMatrix<F> {
         let Some(leading) = entry.leading_coefficient() else {
             return Ok(false);
         };
-        if leading == F::Elem::ONE {
+        if leading == Elem::<F>::ONE {
             return Ok(false);
         }
         let inverse = leading.inv();
@@ -431,44 +454,53 @@ impl<F: FieldKernels> PolynomialMatrix<F> {
     /// # Errors
     ///
     /// Returns polynomial division errors and [`MatrixError`] index errors.
-    #[allow(clippy::too_many_arguments)]
     fn reduce_row_against_pivot(
         &mut self,
         row: usize,
         pivot: usize,
         pivot_column: usize,
         pivot_degree: usize,
-        pivot_row: &[Polynomial<F>],
-        divisor: &Polynomial<F>,
         transform: Option<&mut PolynomialMatrix<F>>,
+        scratch: &mut PolynomialScratch<F>,
     ) -> Result<bool, MatrixError> {
-        let entry = self.entry(row, pivot_column).cloned().unwrap_or_default();
-        let Some(degree) = entry.degree() else {
+        let (target_row, pivot_row) = self
+            .row_pair_mut(row, pivot)
+            .expect("row != pivot and both row indices are in bounds");
+        let Some(degree) = target_row[pivot_column].degree() else {
             return Ok(false);
         };
         if degree < pivot_degree {
             return Ok(false);
         }
-        let (quotient, _) = entry.div_rem(divisor)?;
+        let PolynomialScratch {
+            quotient,
+            remainder,
+            product,
+            ..
+        } = scratch;
+        target_row[pivot_column]
+            .div_rem_into(&pivot_row[pivot_column], quotient, remainder)
+            .map_err(MatrixError::from_nonzero_divisor)?;
         if quotient.is_zero() {
             return Ok(false);
         }
-        for (column, pivot_entry) in pivot_row.iter().enumerate() {
-            let mut target = self.entry(row, column).cloned().unwrap_or_default();
-            let mut multiple = quotient.multiply(pivot_entry)?;
-            multiple.scale_assign(F::Elem::ONE.neg());
-            target.add_assign(&multiple)?;
-            self.set_entry(row, column, target)?;
+        for (target, pivot_entry) in target_row.iter_mut().zip(pivot_row.iter()) {
+            if pivot_entry.is_zero() {
+                continue;
+            }
+            quotient.multiply_into(pivot_entry, product)?;
+            target.add_scaled_assign(Elem::<F>::ONE.neg(), product)?;
         }
         if let Some(transform) = transform {
-            let (rows, _) = transform.shape();
-            for column in 0..rows {
-                let mut target = transform.entry(row, column).cloned().unwrap_or_default();
-                let pivot_witness = transform.entry(pivot, column).cloned().unwrap_or_default();
-                let mut multiple = quotient.multiply(&pivot_witness)?;
-                multiple.scale_assign(F::Elem::ONE.neg());
-                target.add_assign(&multiple)?;
-                transform.set_entry(row, column, target)?;
+            let (target_row, pivot_row) = transform
+                .row_pair_mut(row, pivot)
+                .expect("row != pivot and both witness row indices are in bounds");
+            for (target, pivot_entry) in target_row.iter_mut().zip(pivot_row.iter()) {
+                if pivot_entry.is_zero() {
+                    continue;
+                }
+                quotient.multiply_into(pivot_entry, product)?;
+                target.add_scaled_assign(Elem::<F>::ONE.neg(), product)?;
             }
         }
         Ok(true)

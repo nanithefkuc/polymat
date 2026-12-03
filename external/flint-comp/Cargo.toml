@@ -1,0 +1,27 @@
+[package]
+name = "flint-comp"
+version = "0.0.0"
+edition = "2024"
+rust-version = "1.93"
+publish = false
+license = "MIT"
+description = "In-process comparison between polymat and FLINT over prime-field polynomial matrices"
+
+# A separate package, not a bench target of `polymat`: the competitor
+# binding and the system FLINT it links would bind `polymat` itself.
+# The package allowlist in `../../Cargo.toml` keeps this directory out
+# of `cargo package`, so the comparison lives in the repository only.
+
+[dependencies]
+polymat = { path = "../.." }
+fgf = { version = "=4.2.1" }
+poly-ring = { version = "=2.1.0", default-features = false }
+flint3-sys = { version = "3.6.1", features = ["use-system-libs"] }
+
+[[bin]]
+name = "polymat-bench-flint"
+path = "src/main.rs"
+
+[profile.release]
+lto = "thin"
+codegen-units = 1

@@ -2,21 +2,20 @@
 
 use core::marker::PhantomData;
 
-use fgf::FieldKernels;
-use fgf::field::{Elem, Field};
+use fgf::{Elem, FieldBuffer, FieldElem};
 use polymat::{ReduceError, WeakPopovBasis, WeakPopovRow};
 
-pub type E<F> = <F as Field>::Elem;
+pub type E<F> = Elem<F>;
 
 #[derive(Clone, Debug, PartialEq, Eq)]
-pub struct Row<F: FieldKernels> {
+pub struct Row<F: FieldBuffer> {
     pub columns: Vec<Vec<E<F>>>,
     pub transform: Vec<Vec<E<F>>>,
     pub apply_updates: bool,
     field: PhantomData<F>,
 }
 
-impl<F: FieldKernels> Row<F> {
+impl<F: FieldBuffer> Row<F> {
     pub fn new(columns: Vec<Vec<E<F>>>) -> Self {
         Self {
             columns,
@@ -47,7 +46,7 @@ impl<F: FieldKernels> Row<F> {
     }
 }
 
-impl<F: FieldKernels> WeakPopovRow<F> for Row<F> {
+impl<F: FieldBuffer> WeakPopovRow<F> for Row<F> {
     type Error = ReduceError;
 
     fn column_count(&self) -> usize {
@@ -86,7 +85,7 @@ impl<F: FieldKernels> WeakPopovRow<F> for Row<F> {
     }
 }
 
-fn add_scaled_rows<E: Elem>(target: &mut [Vec<E>], pivot: &[Vec<E>], scale: E, shift: usize) {
+fn add_scaled_rows<E: FieldElem>(target: &mut [Vec<E>], pivot: &[Vec<E>], scale: E, shift: usize) {
     for (column, target_polynomial) in target.iter_mut().enumerate() {
         let Some(pivot_polynomial) = pivot.get(column) else {
             continue;
@@ -103,9 +102,9 @@ fn add_scaled_rows<E: Elem>(target: &mut [Vec<E>], pivot: &[Vec<E>], scale: E, s
 }
 
 #[derive(Clone, Debug, PartialEq, Eq)]
-pub struct IndexedBasis<F: FieldKernels>(pub Vec<Row<F>>);
+pub struct IndexedBasis<F: FieldBuffer>(pub Vec<Row<F>>);
 
-impl<F: FieldKernels> WeakPopovBasis<F> for IndexedBasis<F> {
+impl<F: FieldBuffer> WeakPopovBasis<F> for IndexedBasis<F> {
     type Error = ReduceError;
 
     fn row_count(&self) -> usize {
@@ -143,7 +142,7 @@ impl<F: FieldKernels> WeakPopovBasis<F> for IndexedBasis<F> {
     }
 }
 
-pub fn polynomial_add<E: Elem>(target: &mut Vec<E>, source: &[E]) {
+pub fn polynomial_add<E: FieldElem>(target: &mut Vec<E>, source: &[E]) {
     if source.len() > target.len() {
         target.resize(source.len(), E::ZERO);
     }
@@ -158,7 +157,7 @@ pub fn polynomial_add<E: Elem>(target: &mut Vec<E>, source: &[E]) {
     }
 }
 
-pub fn polynomial_multiply<E: Elem>(left: &[E], right: &[E]) -> Vec<E> {
+pub fn polynomial_multiply<E: FieldElem>(left: &[E], right: &[E]) -> Vec<E> {
     if left.is_empty() || right.is_empty() {
         return Vec::new();
     }
@@ -178,7 +177,7 @@ pub fn polynomial_multiply<E: Elem>(left: &[E], right: &[E]) -> Vec<E> {
     product
 }
 
-pub fn multiply_transform<F: FieldKernels>(
+pub fn multiply_transform<F: FieldBuffer>(
     transform_rows: &[Row<F>],
     original: &[Vec<Vec<E<F>>>],
 ) -> Vec<Vec<Vec<E<F>>>> {

@@ -1,17 +1,20 @@
-use fgf::field::{Elem, Field};
-use fgf::{Gf8B, Mersenne31, gf8b, mersenne31};
-use poly_ring::Polynomial;
+mod fields;
+
+use fgf::prime::Mersenne31;
+use fgf::{Elem, FieldElem};
+use fields::Gf8B;
+use poly_ring::poly::Polynomial;
 use polymat::PolynomialMatrix;
 
-type B = <Gf8B as Field>::Elem;
-type P = <Mersenne31 as Field>::Elem;
+type B = Elem<Gf8B>;
+type P = Elem<Mersenne31>;
 
 fn b(value: u8) -> B {
-    gf8b::Elem::from_raw(value)
+    Elem::<Gf8B>::from_raw(value)
 }
 
 fn p(value: u32) -> P {
-    mersenne31::Elem::from_raw(value)
+    Elem::<Mersenne31>::from_raw(value)
 }
 
 fn poly_b(coefficients: &[B]) -> Polynomial<Gf8B> {
@@ -22,7 +25,7 @@ fn poly_p(coefficients: &[P]) -> Polynomial<Mersenne31> {
     Polynomial::from_coefficients(coefficients).unwrap()
 }
 
-fn residuals_masked<F: fgf::kernel::FieldKernels>(
+fn residuals_masked<F: fgf::FieldBuffer>(
     basis: &PolynomialMatrix<F>,
     input: &PolynomialMatrix<F>,
     orders: &[usize],
@@ -67,8 +70,23 @@ fn no_orders_return_identity_with_zero_count() {
     let result = input.approximant_basis(&[0, 0], &[0, 0]).unwrap();
     assert_eq!(result.basis, PolynomialMatrix::identity(2).unwrap());
     assert_eq!(result.independent_constraints, 0);
-    assert!(input.approximant_basis(&[1], &[0, 0]).is_err());
-    assert!(input.approximant_basis(&[0, 0], &[0]).is_err());
+    let error = input.approximant_basis(&[1], &[0, 0]).unwrap_err();
+    assert_eq!(
+        error,
+        polymat::MatrixError::DimensionMismatch {
+            context: "approximant order count",
+            expected: 2,
+            found: 1,
+        }
+    );
+    let error = input.approximant_basis(&[0, 0], &[0]).unwrap_err();
+    assert_eq!(
+        error,
+        polymat::MatrixError::ShiftCount {
+            columns: 2,
+            shifts: 1,
+        }
+    );
 }
 
 #[test]
@@ -185,6 +203,29 @@ fn determinant_degree_counts_independent_constraints() {
         .map(|row| doubled.basis.entry(row, row).unwrap().degree().unwrap_or(0))
         .sum();
     assert_eq!(diagonal, doubled.independent_constraints);
+}
+
+#[test]
+fn approximants_use_field_one_in_a_normal_basis() {
+    type F = fgf::FiniteField<2, 2, fgf::binary::Normal<7, 2>>;
+    let one = Polynomial::<F>::one().unwrap();
+    let input = PolynomialMatrix::from_entries(2, 1, vec![one.clone(), one.clone()]).unwrap();
+    let result = input.approximant_basis(&[2], &[0, 0]).unwrap();
+
+    // Both coordinates must agree modulo x².
+    let expected = PolynomialMatrix::from_entries(
+        2,
+        2,
+        vec![
+            one.shifted(2).unwrap(),
+            Polynomial::zero(),
+            one.clone(),
+            one,
+        ],
+    )
+    .unwrap();
+    assert_eq!(result.basis, expected);
+    assert_eq!(result.independent_constraints, 2);
 }
 
 extern crate alloc;

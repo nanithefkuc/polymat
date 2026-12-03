@@ -1,8 +1,8 @@
-//! Polynomial-module reduction errors.
+//! Validation and termination errors for module reduction.
 
 use core::fmt;
 
-/// A shifted polynomial-row reduction failed validation or termination.
+/// A validation, allocation, degree, or termination failure in row reduction.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 #[non_exhaustive]
 pub enum ReduceError {

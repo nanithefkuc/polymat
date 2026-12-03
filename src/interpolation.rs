@@ -1,7 +1,7 @@
 //! Confluent interpolation bases and Padé-family module relations.
 //!
 //! A confluent constraint set holds triples `(point, column, multiplicity)`
-//! requiring `(p * F)[column] = 0` modulo `(x - point)^multiplicity`. The
+//! requiring `(p * F)[column]` to vanish modulo `(x - point)^multiplicity`. The
 //! solution module is a congruence module whose column moduli are products
 //! of the local factors for that column; the scalar recurrence below
 //! imposes one Hasse coefficient at a time in a deterministic
@@ -14,34 +14,32 @@
 //! divided by factorials, so multiplicities at and above the
 //! characteristic are sound.
 //!
-//! The Padé constructors are thin module relations over the scalar
-//! approximant recurrence with explicit signs and numerator/denominator
-//! orientation. They own no decoding radius, locator selection, or
-//! candidate policy.
+//! Padé constructors select polynomial relations from approximant modules
+//! with explicit signs, coordinate orientation, and degree constraints.
 
 use alloc::vec::Vec;
 
-use fgf::field::Elem;
-use fgf::kernel::FieldKernels;
-use poly_ring::Polynomial;
+use fgf::{Elem, FieldBuffer, FieldElem};
+use poly_ring::poly::Polynomial;
 
+use crate::approximant::RecurrenceScratch;
 use crate::matrix::{MatrixError, PolynomialMatrix};
 
 /// One confluent interpolation constraint.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
-pub struct InterpolationConstraint<F: FieldKernels> {
+pub struct InterpolationConstraint<F: FieldBuffer> {
     /// Evaluation point.
-    pub point: F::Elem,
+    pub point: Elem<F>,
     /// Input column the constraint applies to.
     pub column: usize,
     /// Multiplicity: the first `multiplicity` Hasse coefficients vanish.
     pub multiplicity: usize,
 }
 
-impl<F: FieldKernels> InterpolationConstraint<F> {
+impl<F: FieldBuffer> InterpolationConstraint<F> {
     /// Builds a constraint of `multiplicity` at `point` on `column`.
     #[must_use]
-    pub const fn new(point: F::Elem, column: usize, multiplicity: usize) -> Self {
+    pub const fn new(point: Elem<F>, column: usize, multiplicity: usize) -> Self {
         Self {
             point,
             column,
@@ -52,7 +50,7 @@ impl<F: FieldKernels> InterpolationConstraint<F> {
 
 /// A confluent interpolation basis with its independent-constraint count.
 #[derive(Debug, Clone)]
-pub struct InterpolationBasis<F: FieldKernels> {
+pub struct InterpolationBasis<F: FieldBuffer> {
     /// Canonical m-by-m module basis.
     pub basis: PolynomialMatrix<F>,
     /// Number of independent scalar constraints imposed.
@@ -62,14 +60,14 @@ pub struct InterpolationBasis<F: FieldKernels> {
 /// A Padé-type relation `numerator - target * denominator = 0` modulo the
 /// given order, with explicit orientation.
 #[derive(Debug, Clone)]
-pub struct PadeRelation<F: FieldKernels> {
+pub struct PadeRelation<F: FieldBuffer> {
     /// Numerator polynomial.
     pub numerator: Polynomial<F>,
     /// Denominator polynomial.
     pub denominator: Polynomial<F>,
 }
 
-impl<F: FieldKernels> PolynomialMatrix<F> {
+impl<F: FieldBuffer> PolynomialMatrix<F> {
     /// Returns the confluent interpolation basis for `F = self` under
     /// `constraints`, reduced to canonical shifted row Popov form.
     ///
@@ -81,9 +79,9 @@ impl<F: FieldKernels> PolynomialMatrix<F> {
     ///
     /// # Errors
     ///
-    /// Returns [`MatrixError::GeometryOverflow`] for an out-of-range
-    /// column, [`MatrixError::ShiftCount`] for a shift-count mismatch, plus
-    /// polynomial and reduction errors.
+    /// Returns [`MatrixError::DimensionMismatch`] for a constraint column
+    /// outside the input, [`MatrixError::ShiftCount`] for a shift-count
+    /// mismatch, plus polynomial and reduction errors.
     pub fn interpolation_basis(
         &self,
         constraints: &[InterpolationConstraint<F>],
@@ -98,17 +96,28 @@ impl<F: FieldKernels> PolynomialMatrix<F> {
         }
         for constraint in constraints {
             if constraint.column >= columns {
-                return Err(MatrixError::GeometryOverflow {
+                return Err(MatrixError::DimensionMismatch {
                     context: "interpolation constraint column",
+                    expected: columns,
+                    found: constraint.column,
                 });
             }
         }
         let merged = Self::merge_constraints(constraints, columns);
         let mut basis = PolynomialMatrix::identity(rows)?;
+        let mut scratch = RecurrenceScratch::with_rows(rows);
         let mut independent = 0usize;
         for (column, point, order) in merged {
             for hasse in 0..order {
-                if Self::impose_hasse_constraint(self, &mut basis, column, point, hasse, shifts)? {
+                if Self::impose_hasse_constraint(
+                    self,
+                    &mut basis,
+                    column,
+                    point,
+                    hasse,
+                    shifts,
+                    &mut scratch,
+                )? {
                     independent += 1;
                 }
             }
@@ -125,8 +134,8 @@ impl<F: FieldKernels> PolynomialMatrix<F> {
     ///
     /// # Errors
     ///
-    /// Returns [`MatrixError::GeometryOverflow`] for an out-of-range
-    /// column, plus polynomial errors.
+    /// Returns [`MatrixError::DimensionMismatch`] for a constraint column
+    /// outside the input, plus polynomial errors.
     pub fn interpolation_moduli(
         &self,
         constraints: &[InterpolationConstraint<F>],
@@ -134,8 +143,10 @@ impl<F: FieldKernels> PolynomialMatrix<F> {
         let (_, columns) = self.shape();
         for constraint in constraints {
             if constraint.column >= columns {
-                return Err(MatrixError::GeometryOverflow {
+                return Err(MatrixError::DimensionMismatch {
                     context: "interpolation constraint column",
+                    expected: columns,
+                    found: constraint.column,
                 });
             }
         }
@@ -165,8 +176,8 @@ impl<F: FieldKernels> PolynomialMatrix<F> {
     fn merge_constraints(
         constraints: &[InterpolationConstraint<F>],
         columns: usize,
-    ) -> Vec<(usize, F::Elem, usize)> {
-        let mut merged: Vec<(usize, F::Elem, usize)> = Vec::new();
+    ) -> Vec<(usize, Elem<F>, usize)> {
+        let mut merged: Vec<(usize, Elem<F>, usize)> = Vec::new();
         for constraint in constraints {
             if constraint.column >= columns || constraint.multiplicity == 0 {
                 continue;
@@ -191,23 +202,23 @@ impl<F: FieldKernels> PolynomialMatrix<F> {
         input: &PolynomialMatrix<F>,
         basis: &mut PolynomialMatrix<F>,
         column: usize,
-        point: F::Elem,
+        point: Elem<F>,
         hasse: usize,
         shifts: &[usize],
+        scratch: &mut RecurrenceScratch<F>,
     ) -> Result<bool, MatrixError> {
         let (rows, _) = basis.shape();
-        let mut discrepancies = Vec::with_capacity(rows);
+        scratch.discrepancies.clear();
         for row in 0..rows {
-            discrepancies.push(Self::hasse_residual(
-                input, basis, row, column, point, hasse,
-            )?);
+            let delta = Self::hasse_residual(input, basis, row, column, point, hasse, scratch)?;
+            scratch.discrepancies.push(delta);
         }
-        if discrepancies.iter().all(|delta| delta.is_zero()) {
+        if scratch.discrepancies.iter().all(|delta| delta.is_zero()) {
             return Ok(false);
         }
         let mut pivot: Option<usize> = None;
         let mut pivot_key: Option<(usize, usize)> = None;
-        for (row, discrepancy) in discrepancies.iter().enumerate().take(rows) {
+        for (row, discrepancy) in scratch.discrepancies.iter().enumerate().take(rows) {
             if discrepancy.is_zero() {
                 continue;
             }
@@ -217,36 +228,37 @@ impl<F: FieldKernels> PolynomialMatrix<F> {
                 pivot = Some(row);
             }
         }
-        let pivot = pivot.ok_or(MatrixError::GeometryOverflow {
-            context: "interpolation pivot selection",
-        })?;
-        let pivot_discrepancy = discrepancies[pivot];
-        let pivot_row: Vec<Polynomial<F>> = {
-            let (_, basis_columns) = basis.shape();
-            let mut entries = Vec::with_capacity(basis_columns);
-            for other in 0..basis_columns {
-                entries.push(basis.entry(pivot, other).cloned().unwrap_or_default());
-            }
-            entries
-        };
-        for (row, discrepancy) in discrepancies.iter().enumerate().take(rows) {
+        // A nonzero discrepancy exists above and the selection loop only
+        // skips zero-discrepancy rows, so a pivot is always selected.
+        let pivot = pivot.expect("a nonzero discrepancy names a pivot row");
+        let pivot_inv = scratch.discrepancies[pivot].inv();
+        for (row, discrepancy) in scratch.discrepancies.iter().enumerate().take(rows) {
             if row == pivot || discrepancy.is_zero() {
                 continue;
             }
-            let ratio = discrepancy.mul(pivot_discrepancy.inv()).neg();
-            for (other, pivot_entry) in pivot_row.iter().enumerate() {
-                let mut target = basis.entry(row, other).cloned().unwrap_or_default();
+            let ratio = discrepancy.mul(pivot_inv).neg();
+            let (target_row, pivot_row) = basis
+                .row_pair_mut(row, pivot)
+                .expect("row != pivot and both indices are in bounds");
+            for (target, pivot_entry) in target_row.iter_mut().zip(pivot_row) {
+                if pivot_entry.is_zero() {
+                    continue;
+                }
                 target.add_scaled_assign(ratio, pivot_entry)?;
-                basis.set_entry(row, other, target)?;
             }
         }
         // Multiply the pivot by (x - point) last: the factor raises the
         // Hasse valuation at `point` by exactly one while lower Hasse
         // coefficients stay zero by the ordering of imposed constraints.
-        let (_, basis_columns) = basis.shape();
-        for other in 0..basis_columns {
-            let entry = basis.entry(pivot, other).cloned().unwrap_or_default();
-            basis.set_entry(pivot, other, entry.multiply_x_plus(point.neg())?)?;
+        let pivot_row = basis.row_mut(pivot).expect("pivot row index is in bounds");
+        for entry in pivot_row {
+            if entry.is_zero() {
+                continue;
+            }
+            scratch.shift.assign_from(entry);
+            entry.set_zero();
+            entry.add_scaled_shifted_assign(Elem::<F>::ONE, &scratch.shift, 1)?;
+            entry.add_scaled_assign(point.neg(), &scratch.shift)?;
         }
         Ok(true)
     }
@@ -258,22 +270,30 @@ impl<F: FieldKernels> PolynomialMatrix<F> {
         basis: &PolynomialMatrix<F>,
         row: usize,
         column: usize,
-        point: F::Elem,
+        point: Elem<F>,
         hasse: usize,
-    ) -> Result<F::Elem, MatrixError> {
+        scratch: &mut RecurrenceScratch<F>,
+    ) -> Result<Elem<F>, MatrixError> {
         let (input_rows, _) = input.shape();
         let (_, basis_columns) = basis.shape();
-        let mut accumulator = Polynomial::zero();
+        let mut total = Elem::<F>::ZERO;
         for inner in 0..input_rows.min(basis_columns) {
-            let left = basis.entry(row, inner).cloned().unwrap_or_default();
-            let right = input.entry(inner, column).cloned().unwrap_or_default();
-            if left.is_zero() || right.is_zero() {
+            let Some(left) = basis.entry(row, inner) else {
+                continue;
+            };
+            if left.is_zero() {
                 continue;
             }
-            let product = left.multiply(&right)?;
-            accumulator.add_assign(&product)?;
+            let Some(right) = input.entry(inner, column) else {
+                continue;
+            };
+            if right.is_zero() {
+                continue;
+            }
+            left.multiply_into(right, &mut scratch.product)?;
+            total = total.add(scratch.product.evaluate_hasse(point, hasse));
         }
-        Ok(accumulator.evaluate_hasse(point, hasse))
+        Ok(total)
     }
 
     /// Returns the shifted row-leading pair of a basis row for pivot
@@ -291,170 +311,171 @@ impl<F: FieldKernels> PolynomialMatrix<F> {
     }
 
     /// Returns the scalar Padé relation for `series` of order `order`:
-    /// `numerator - series * denominator = 0` modulo `x^order` with
-    /// `degree(numerator) < order - degree(denominator)` and denominator
-    /// of the requested degree.
+    /// `numerator - series * denominator = 0` modulo `x^order` with the
+    /// denominator degree bounded by `denominator_degree`.
     ///
-    /// The relation is a length-2 approximant module row selected by the
-    /// balanced shifted form: `F = [[series], [-1]]` with order `[order]`
-    /// under shifts `[numerator_degree, denominator_degree]`, where
-    /// `numerator_degree = order - denominator_degree - 1`. Basis row
-    /// `[a, b]` satisfies `a * series - b = 0`, so the denominator is
-    /// entry 0 and the numerator is entry 1. The predictable-degree
-    /// property guarantees the minimum-shifted-degree row meets the
-    /// bounds whenever any solution does; requiring the denominator
-    /// degree exactly is a post-check that fails honestly on
-    /// degree-dropping data.
+    /// The numerator degree is strictly below
+    /// `order.saturating_sub(denominator_degree)`; a zero bound permits
+    /// only the zero numerator. The denominator is nonzero.
     ///
     /// # Errors
     ///
-    /// Returns [`MatrixError::GeometryOverflow`] when no row meets the
-    /// degree bounds, plus polynomial and reduction errors.
+    /// Returns geometry, allocation, or reduction errors as in
+    /// [`Self::simultaneous_pade`].
+    ///
+    /// # Panics
+    ///
+    /// Panics if the singleton construction violates its invariant that a
+    /// feasible relation always exists. A positive numerator bound gives
+    /// more unknown coefficients than equations; a zero numerator bound
+    /// permits `x^order` as the denominator.
     pub fn pade_relation(
         series: &Polynomial<F>,
         order: usize,
         denominator_degree: usize,
     ) -> Result<PadeRelation<F>, MatrixError> {
-        // F = [[series],[-1]] as 2x1: row [a, b] gives
-        // a*series - b, vanishing mod x^order for a Padé relation.
-        let input = PolynomialMatrix::from_entries(
-            2,
-            1,
-            alloc::vec![series.clone(), Polynomial::one()?.negated()],
-        )?;
-        let numerator_bound = order.saturating_sub(denominator_degree);
-        let numerator_degree = numerator_bound.saturating_sub(1);
-        let result = input.approximant_basis(&[order], &[numerator_degree, denominator_degree])?;
-        let row = Self::select_pade_row(&result.basis, denominator_degree, numerator_bound)?;
-        Ok(PadeRelation {
-            denominator: result.basis.entry(row, 0).cloned().unwrap_or_default(),
-            numerator: result.basis.entry(row, 1).cloned().unwrap_or_default(),
-        })
+        // With a positive numerator bound, a nonzero solution cannot have
+        // zero denominator: its numerator would be divisible by x^order
+        // and below that degree. With a zero bound, x^order is feasible.
+        let mut relations =
+            Self::simultaneous_pade(core::slice::from_ref(series), order, denominator_degree)?
+                .expect("one-series selection always finds a bounded nonzero-denominator relation");
+        // The singleton construction returns one relation per series.
+        let relation = relations
+            .pop()
+            .expect("singleton simultaneous construction holds one relation");
+        Ok(relation)
     }
 
-    /// Selects the approximant row with entry-0 (denominator) degree
-    /// exactly `denominator_degree` and entry-1 (numerator) below
-    /// `numerator_bound`.
-    fn select_pade_row(
-        basis: &PolynomialMatrix<F>,
-        denominator_degree: usize,
-        numerator_bound: usize,
-    ) -> Result<usize, MatrixError> {
-        let (rows, _) = basis.shape();
-        for row in 0..rows {
-            let denominator = basis.entry(row, 0).cloned().unwrap_or_default();
-            let numerator = basis.entry(row, 1).cloned().unwrap_or_default();
-            let numerator_ok = numerator
-                .degree()
-                .is_none_or(|degree| degree < numerator_bound);
-            let denominator_ok = denominator.degree() == Some(denominator_degree)
-                || (denominator_degree == 0 && denominator.is_zero());
-            if numerator_ok && denominator_ok {
-                return Ok(row);
-            }
-        }
-        Err(MatrixError::GeometryOverflow {
-            context: "pade relation selection",
-        })
-    }
-
-    /// Returns simultaneous Padé relations for `series` with a shared
-    /// denominator of `denominator_degree`: entry `i` of the output holds
-    /// `(numerator_i, denominator)` with
-    /// `numerator_i - series[i] * denominator = 0` modulo `x^order`.
+    /// Returns one Padé relation per series with a shared nonzero denominator.
     ///
-    /// Built over the stacked module with unknowns
-    /// `(numerators.., denominator)`: `F` is `(k+1)`-by-`k` with
-    /// `F[i,j] = delta[i,j]` and `F[k,j] = -series[j]`, orders
-    /// `[order; k]`, balanced shifts `[denominator_degree; k]` then
-    /// `numerator_degree` with `numerator_degree = bound - 1` and
-    /// `bound = order - denominator_degree`. The selected basis row has
-    /// last-coordinate (denominator) degree exactly `denominator_degree`
-    /// and every numerator below `bound`.
+    /// For each series `s`, the numerator `n` and shared denominator `d`
+    /// satisfy `n - s * d = 0` modulo `x^order`. The denominator has
+    /// degree at most `denominator_degree`. Numerator degrees are strictly
+    /// below `order.saturating_sub(denominator_degree)`; a zero bound
+    /// permits only zero numerators.
+    ///
+    /// Returns `Ok(None)` exactly when no bounded relation exists. With a
+    /// positive numerator bound, selection minimizes the shifted row degree
+    /// with coordinate weights balancing the two degree bounds. With a zero
+    /// bound, the denominator is the least power of `x` annihilating all
+    /// series modulo `x^order`.
     ///
     /// # Errors
     ///
-    /// Returns [`MatrixError::GeometryOverflow`] for an empty series or
-    /// no row meeting the degree bounds, plus polynomial and reduction
-    /// errors.
+    /// Returns [`MatrixError::EmptyInput`] for an empty series list, or a
+    /// geometry, allocation, or reduction error if construction fails.
     pub fn simultaneous_pade(
         series: &[Polynomial<F>],
         order: usize,
         denominator_degree: usize,
-    ) -> Result<Vec<PadeRelation<F>>, MatrixError> {
+    ) -> Result<Option<Vec<PadeRelation<F>>>, MatrixError> {
         if series.is_empty() {
-            return Err(MatrixError::GeometryOverflow {
+            return Err(MatrixError::EmptyInput {
                 context: "simultaneous-pade empty series",
             });
         }
         let count = series.len();
-        let bound = order.saturating_sub(denominator_degree);
-        let numerator_degree = bound.saturating_sub(1);
-        let one = Polynomial::one().map_err(MatrixError::Polynomial)?;
-        let mut entries = alloc::vec![Polynomial::zero(); (count + 1) * count];
-        for (index, target) in series.iter().enumerate() {
-            entries[index * count + index].clone_from(&one);
-            entries[count * count + index] = target.negated();
+        if denominator_degree >= order {
+            let valuation = series.iter().fold(order, |valuation, polynomial| {
+                polynomial
+                    .coefficients()
+                    .take(valuation)
+                    .position(|coefficient| !coefficient.is_zero())
+                    .unwrap_or(valuation)
+            });
+            let degree = order - valuation;
+            let (entries, bytes) = degree
+                .checked_add(1)
+                .and_then(|count| count.checked_mul(F::BYTES).map(|bytes| (count, bytes)))
+                .ok_or(MatrixError::GeometryOverflow {
+                    context: "simultaneous Padé denominator",
+                })?;
+            if isize::try_from(bytes).is_err() {
+                return Err(MatrixError::AllocationFailed { entries });
+            }
+            let denominator = Polynomial::one()?.shifted(degree)?;
+            return Ok(Some(Self::pade_relations(
+                (0..count).map(|_| Polynomial::zero()),
+                denominator,
+            )));
         }
-        let input = PolynomialMatrix::from_entries(count + 1, count, entries)?;
+
+        let numerator_degree = order - denominator_degree - 1;
+        let limit = numerator_degree.max(denominator_degree);
+        let width = count + 1;
+        let mut input = PolynomialMatrix::zeros(width, count)?;
+        let one = Polynomial::one()?;
+        for (column, target) in series.iter().enumerate() {
+            input.set_entry(column, column, one.clone())?;
+            input.set_entry(count, column, target.negated())?;
+        }
         let orders = alloc::vec![order; count];
-        let mut shifts = alloc::vec![denominator_degree; count];
-        shifts.push(numerator_degree);
+        let mut shifts = alloc::vec![limit - numerator_degree; count];
+        shifts.push(limit - denominator_degree);
         let result = input.approximant_basis(&orders, &shifts)?;
-        let row = Self::select_simultaneous_row(&result.basis, denominator_degree, bound)?;
-        let denominator = result.basis.entry(row, count).cloned().unwrap_or_default();
-        series
-            .iter()
-            .enumerate()
-            .map(|(index, _)| {
-                Ok(PadeRelation {
-                    numerator: result.basis.entry(row, index).cloned().unwrap_or_default(),
-                    denominator: denominator.clone(),
-                })
-            })
-            .collect()
+        let Some(selected) = Self::select_pade_minimum(&result.basis, &shifts, limit)? else {
+            return Ok(None);
+        };
+        let relations = Self::into_pade_row(result.basis, selected);
+        Ok(Some(relations))
     }
 
-    /// Selects the stacked row with shared-denominator degree exactly
-    /// `denominator_degree` and every numerator below `bound`.
-    fn select_simultaneous_row(
-        basis: &PolynomialMatrix<F>,
-        denominator_degree: usize,
-        bound: usize,
-    ) -> Result<usize, MatrixError> {
+    fn select_pade_minimum(
+        basis: &Self,
+        shifts: &[usize],
+        limit: usize,
+    ) -> Result<Option<usize>, MatrixError> {
         let (rows, columns) = basis.shape();
-        if columns == 0 {
-            return Err(MatrixError::GeometryOverflow {
-                context: "simultaneous-pade empty series",
-            });
-        }
+        let mut best: Option<(usize, usize)> = None;
         for row in 0..rows {
-            let denominator = basis.entry(row, columns - 1).cloned().unwrap_or_default();
-            if denominator.degree() != Some(denominator_degree)
-                && !(denominator_degree == 0 && denominator.is_zero())
-            {
+            let denominator = basis
+                .entry(row, columns - 1)
+                .expect("basis row is in range");
+            if denominator.is_zero() {
                 continue;
             }
-            let mut ok = true;
-            for column in 0..columns - 1 {
-                let numerator = basis.entry(row, column).cloned().unwrap_or_default();
-                if numerator.degree().is_some_and(|degree| degree >= bound) {
-                    ok = false;
-                    break;
-                }
-            }
-            if ok {
-                return Ok(row);
+            // Predictable degree bounds each basis summand of a feasible
+            // relation by `limit`. At least one contributing row must
+            // have a nonzero denominator, and that row is itself feasible.
+            let (degree, _) = Self::shifted_row_key(basis, row, shifts)?;
+            if degree <= limit && best.is_none_or(|(_, current)| degree < current) {
+                best = Some((row, degree));
             }
         }
-        Err(MatrixError::GeometryOverflow {
-            context: "simultaneous-pade relation selection",
-        })
+        Ok(best.map(|(row, _)| row))
+    }
+
+    fn into_pade_row(basis: Self, selected: usize) -> Vec<PadeRelation<F>> {
+        let ((_, width), entries) = basis.into_entries();
+        let mut row = entries.into_iter().skip(selected * width).take(width);
+        let denominator = row.next_back().expect("the selected row has a denominator");
+        Self::pade_relations(row, denominator)
+    }
+
+    fn pade_relations(
+        mut numerators: impl DoubleEndedIterator<Item = Polynomial<F>> + ExactSizeIterator,
+        denominator: Polynomial<F>,
+    ) -> Vec<PadeRelation<F>> {
+        let mut relations = Vec::with_capacity(numerators.len());
+        let last = numerators
+            .next_back()
+            .expect("nonempty series have at least one numerator");
+        relations.extend(numerators.map(|numerator| PadeRelation {
+            numerator,
+            denominator: denominator.clone(),
+        }));
+        relations.push(PadeRelation {
+            numerator: last,
+            denominator,
+        });
+        relations
     }
 
     /// Returns the Hermite-Padé relation for `series` with per-row degree
     /// bounds `bounds`: `sum_i series[i] * relation[i] = 0` modulo
-    /// `x^order` with `degree(relation[i]) < bounds[i]`.
+    /// `x^order` with `degree(relation[i]) < bounds[i]`, or `Ok(None)`
+    /// when no basis row satisfies the bounds.
     ///
     /// Built as the approximant basis of the row `F = [series]` under
     /// shifts `max_bound - bounds[i]`, returning the minimum-degree basis
@@ -463,20 +484,29 @@ impl<F: FieldKernels> PolynomialMatrix<F> {
     ///
     /// # Errors
     ///
-    /// Returns [`MatrixError::GeometryOverflow`] for an empty series, a
-    /// bound count mismatch, or no compliant basis row, plus polynomial
-    /// and reduction errors.
+    /// Returns [`MatrixError::EmptyInput`] for an empty series,
+    /// [`MatrixError::DimensionMismatch`] when the bound count disagrees
+    /// with the series count, plus polynomial and reduction errors.
     pub fn hermite_pade(
         series: &[Polynomial<F>],
         order: usize,
         bounds: &[usize],
-    ) -> Result<Vec<Polynomial<F>>, MatrixError> {
-        if series.is_empty() || bounds.len() != series.len() {
-            return Err(MatrixError::GeometryOverflow {
-                context: "hermite-pade series bounds",
+    ) -> Result<Option<Vec<Polynomial<F>>>, MatrixError> {
+        if series.is_empty() {
+            return Err(MatrixError::EmptyInput {
+                context: "hermite-pade series",
             });
         }
-        let maximum = bounds.iter().copied().max().unwrap_or(0);
+        if bounds.len() != series.len() {
+            return Err(MatrixError::DimensionMismatch {
+                context: "hermite-pade series bounds",
+                expected: series.len(),
+                found: bounds.len(),
+            });
+        }
+        // `bounds` matches the checked nonempty `series`, so the fold is
+        // the maximum.
+        let maximum = bounds.iter().copied().fold(0usize, usize::max);
         let shifts: Vec<usize> = bounds.iter().map(|bound| maximum - bound).collect();
         let input = PolynomialMatrix::from_entries(1, series.len(), series.to_vec())?;
         let transposed = input.transposed()?;
@@ -511,8 +541,6 @@ impl<F: FieldKernels> PolynomialMatrix<F> {
                 best = Some(row_vec);
             }
         }
-        best.ok_or(MatrixError::GeometryOverflow {
-            context: "hermite-pade relation selection",
-        })
+        Ok(best)
     }
 }

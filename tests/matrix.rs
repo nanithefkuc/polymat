@@ -1,17 +1,20 @@
-use fgf::field::Field;
-use fgf::{Gf8B, Mersenne31, gf8b, mersenne31};
-use poly_ring::Polynomial;
+mod fields;
+
+use fgf::Elem;
+use fgf::prime::Mersenne31;
+use fields::Gf8B;
+use poly_ring::poly::Polynomial;
 use polymat::{MatrixError, PolynomialMatrix, ShiftPreparation};
 
-type B = <Gf8B as Field>::Elem;
-type P = <Mersenne31 as Field>::Elem;
+type B = Elem<Gf8B>;
+type P = Elem<Mersenne31>;
 
 fn b(value: u8) -> B {
-    gf8b::Elem::from_raw(value)
+    Elem::<Gf8B>::from_raw(value)
 }
 
 fn p(value: u32) -> P {
-    mersenne31::Elem::from_raw(value)
+    Elem::<Mersenne31>::from_raw(value)
 }
 
 fn poly_b(coefficients: &[B]) -> Polynomial<Gf8B> {
@@ -22,7 +25,7 @@ fn poly_p(coefficients: &[P]) -> Polynomial<Mersenne31> {
     Polynomial::from_coefficients(coefficients).unwrap()
 }
 
-fn matrix<F: fgf::kernel::FieldKernels>(
+fn matrix<F: fgf::FieldBuffer>(
     rows: usize,
     columns: usize,
     flat: Vec<Polynomial<F>>,
@@ -44,8 +47,22 @@ fn construction_preserves_empty_shapes() {
 #[test]
 fn construction_rejects_entry_count_mismatch() {
     let entries = alloc::vec![Polynomial::<Gf8B>::zero()];
-    assert!(PolynomialMatrix::from_entries(2, 2, entries).is_err());
-    assert!(PolynomialMatrix::<Gf8B>::from_entries(usize::MAX, 2, alloc::vec![]).is_err());
+    let error = PolynomialMatrix::from_entries(2, 2, entries).unwrap_err();
+    assert_eq!(
+        error,
+        MatrixError::DimensionMismatch {
+            context: "polynomial matrix entries",
+            expected: 4,
+            found: 1,
+        }
+    );
+    let error = PolynomialMatrix::<Gf8B>::from_entries(usize::MAX, 2, alloc::vec![]).unwrap_err();
+    assert_eq!(
+        error,
+        MatrixError::GeometryOverflow {
+            context: "polynomial matrix entries",
+        }
+    );
 }
 
 #[test]
@@ -102,13 +119,42 @@ fn add_and_subtract_are_inverse() {
 
 #[test]
 fn add_rejects_mismatched_shapes_without_mutation() {
+    use MatrixError::{DimensionMismatch, GeometryOverflow};
     let left = PolynomialMatrix::<Gf8B>::zeros(2, 2).unwrap();
     let right = PolynomialMatrix::<Gf8B>::zeros(2, 3).unwrap();
     let mut out = matrix(1, 1, alloc::vec![poly_b(&[b(9), b(9)])]);
     let before = out.clone();
-    assert!(left.add_into(&right, &mut out).is_err());
+    // The first differing dimension is the column count.
+    let error = left.add_into(&right, &mut out).unwrap_err();
+    assert_eq!(
+        error,
+        DimensionMismatch {
+            context: "polynomial matrix shape",
+            expected: 2,
+            found: 3,
+        }
+    );
     assert_eq!(out, before);
     assert!(left.mul_into(&right, &mut out).is_ok());
+    // Inner-dimension mismatch reports the required inner size.
+    let tall = PolynomialMatrix::<Gf8B>::zeros(3, 2).unwrap();
+    let error = left.mul_into(&tall, &mut out).unwrap_err();
+    assert_eq!(
+        error,
+        DimensionMismatch {
+            context: "polynomial matrix inner dimension",
+            expected: 2,
+            found: 3,
+        }
+    );
+    // An overflowing shape product stays a geometry error.
+    let error = PolynomialMatrix::<Gf8B>::zeros(usize::MAX, 2).unwrap_err();
+    assert_eq!(
+        error,
+        GeometryOverflow {
+            context: "polynomial matrix entries",
+        }
+    );
 }
 
 #[test]
@@ -317,7 +363,9 @@ fn owned_reduction_rejects_wide_shifts() {
             shifts: 1
         }
     );
-    assert!(ShiftPreparation::from_signed(&[]).is_err());
+    let preparation = ShiftPreparation::from_signed(&[]).unwrap();
+    assert_eq!(preparation.shifts, alloc::vec![]);
+    assert_eq!(preparation.offset, 0);
 }
 
 #[test]
@@ -329,11 +377,34 @@ fn identity_entry_accessors_and_error_display_hold() {
     assert!(identity.entry(2, 0).is_none());
     identity.set_entry(0, 1, poly_b(&[b(3), b(4)])).unwrap();
     assert_eq!(identity.entry(0, 1).unwrap().degree(), Some(1));
-    assert!(identity.set_entry(2, 0, poly_b(&[b(1)])).is_err());
+    let error = identity.set_entry(2, 0, poly_b(&[b(1)])).unwrap_err();
+    assert_eq!(
+        error,
+        MatrixError::IndexOutOfBounds {
+            row: 2,
+            column: 0,
+            rows: 2,
+            columns: 2,
+        }
+    );
     let display = alloc::format!("{identity:?}");
     assert!(display.contains("PolynomialMatrix"));
     let errors = [
-        MatrixError::GeometryOverflow { context: "shape" },
+        MatrixError::GeometryOverflow { context: "entries" },
+        MatrixError::DimensionMismatch {
+            context: "entries",
+            expected: 4,
+            found: 3,
+        },
+        MatrixError::IndexOutOfBounds {
+            row: 2,
+            column: 0,
+            rows: 2,
+            columns: 2,
+        },
+        MatrixError::ZeroModulus { column: 1 },
+        MatrixError::EmptyInput { context: "series" },
+        MatrixError::NotWeakPopov,
         MatrixError::AllocationFailed { entries: 3 },
         MatrixError::ShiftCount {
             columns: 2,
@@ -367,6 +438,71 @@ fn identity_entry_accessors_and_error_display_hold() {
             shift: usize::MAX,
         })
     );
+}
+
+#[test]
+fn into_entries_round_trips_shape_and_rows() {
+    let entries = alloc::vec![
+        poly_b(&[b(1), b(1)]),
+        Polynomial::zero(),
+        Polynomial::zero(),
+        poly_b(&[b(2)]),
+    ];
+    let owned = matrix(2, 2, entries.clone());
+    let (shape, flat) = owned.into_entries();
+    assert_eq!(shape, (2, 2));
+    assert_eq!(flat, entries);
+    let rebuilt = PolynomialMatrix::from_entries(shape.0, shape.1, flat).unwrap();
+    assert_eq!(rebuilt.shape(), (2, 2));
+    // Empty shapes preserve their row/column distinction.
+    let (shape, flat) = PolynomialMatrix::<Gf8B>::zeros(2, 0)
+        .unwrap()
+        .into_entries();
+    assert_eq!(shape, (2, 0));
+    assert!(flat.is_empty());
+    let (shape, flat) = PolynomialMatrix::<Gf8B>::zeros(0, 2)
+        .unwrap()
+        .into_entries();
+    assert_eq!(shape, (0, 2));
+    assert!(flat.is_empty());
+}
+
+#[test]
+fn borrowed_row_slices_cover_bounds() {
+    let owned = matrix(
+        2,
+        2,
+        alloc::vec![
+            poly_b(&[b(1), b(1)]),
+            poly_b(&[b(2)]),
+            poly_b(&[b(3)]),
+            poly_b(&[b(4), b(5)]),
+        ],
+    );
+    let first = owned.row(0).unwrap();
+    assert_eq!(first.len(), 2);
+    assert_eq!(first[0].degree(), Some(1));
+    assert_eq!(owned.row(1).unwrap()[1].degree(), Some(1));
+    assert!(owned.row(2).is_none());
+    assert!(
+        PolynomialMatrix::<Gf8B>::zeros(1, 0)
+            .unwrap()
+            .row(0)
+            .unwrap()
+            .is_empty()
+    );
+}
+
+#[test]
+fn signed_empty_slice_reduces_zero_column_shapes() {
+    let mut empty = PolynomialMatrix::<Gf8B>::zeros(2, 0).unwrap();
+    let preparation = empty.reduce_weak_popov_signed(&[]).unwrap();
+    assert_eq!(preparation.shifts, alloc::vec![]);
+    assert_eq!(preparation.offset, 0);
+    assert_eq!(empty.shape(), (2, 0));
+    let direct = ShiftPreparation::from_signed(&[]).unwrap();
+    assert_eq!(direct.shifts, alloc::vec![]);
+    assert_eq!(direct.offset, 0);
 }
 
 extern crate alloc;

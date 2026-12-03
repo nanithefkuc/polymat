@@ -1,17 +1,20 @@
-use fgf::field::Field;
-use fgf::{Gf8B, Mersenne31, gf8b, mersenne31};
-use poly_ring::Polynomial;
+mod fields;
+
+use fgf::Elem;
+use fgf::prime::Mersenne31;
+use fields::Gf8B;
+use poly_ring::poly::Polynomial;
 use polymat::PolynomialMatrix;
 
-type B = <Gf8B as Field>::Elem;
-type P = <Mersenne31 as Field>::Elem;
+type B = Elem<Gf8B>;
+type P = Elem<Mersenne31>;
 
 fn b(value: u8) -> B {
-    gf8b::Elem::from_raw(value)
+    Elem::<Gf8B>::from_raw(value)
 }
 
 fn p(value: u32) -> P {
-    mersenne31::Elem::from_raw(value)
+    Elem::<Mersenne31>::from_raw(value)
 }
 
 fn poly_b(coefficients: &[B]) -> Polynomial<Gf8B> {
@@ -22,7 +25,7 @@ fn poly_p(coefficients: &[P]) -> Polynomial<Mersenne31> {
     Polynomial::from_coefficients(coefficients).unwrap()
 }
 
-fn satisfies<F: fgf::kernel::FieldKernels>(
+fn satisfies<F: fgf::FieldBuffer>(
     basis: &PolynomialMatrix<F>,
     input: &PolynomialMatrix<F>,
     moduli: &[Polynomial<F>],
@@ -70,15 +73,36 @@ fn no_effective_constraints_return_identity() {
 
 #[test]
 fn zero_modulus_is_rejected_and_counts_checked() {
+    use polymat::MatrixError;
     let input = PolynomialMatrix::from_entries(1, 2, alloc::vec![poly_b(&[b(1)]), poly_b(&[b(2)])])
         .unwrap();
     let bad = alloc::vec![Polynomial::zero(), poly_b(&[b(1), b(1)])];
-    assert!(input.congruence_basis(&bad, &[0]).is_err());
-    assert!(input.congruence_basis(&[poly_b(&[b(1)])], &[0]).is_err());
-    assert!(
-        input
-            .congruence_basis(&[poly_b(&[b(1)]), poly_b(&[b(1)])], &[0, 0, 0])
-            .is_err()
+    let error = input.congruence_basis(&bad, &[0, 0]).unwrap_err();
+    assert_eq!(error, MatrixError::ZeroModulus { column: 0 });
+    let error = input
+        .congruence_basis(&[poly_b(&[b(1)]), Polynomial::zero()], &[0, 0])
+        .unwrap_err();
+    assert_eq!(error, MatrixError::ZeroModulus { column: 1 });
+    let error = input
+        .congruence_basis(&[poly_b(&[b(1)])], &[0])
+        .unwrap_err();
+    assert_eq!(
+        error,
+        MatrixError::DimensionMismatch {
+            context: "congruence modulus count",
+            expected: 2,
+            found: 1,
+        }
+    );
+    let error = input
+        .congruence_basis(&[poly_b(&[b(1)]), poly_b(&[b(1)])], &[0, 0, 0])
+        .unwrap_err();
+    assert_eq!(
+        error,
+        MatrixError::ShiftCount {
+            columns: 1,
+            shifts: 3,
+        }
     );
 }
 
@@ -241,7 +265,10 @@ fn assert_generates(
     let mut reduced = basis.clone();
     reduced.reduce_weak_popov(shifts).unwrap();
     for solution in bounded_solutions(input, moduli, bound) {
-        let witness = reduced.membership_weak_popov(&solution, shifts).unwrap();
+        let witness = reduced
+            .membership_weak_popov(&solution, shifts)
+            .unwrap()
+            .unwrap();
         let mut rebuilt = alloc::vec![Polynomial::zero(); solution.len()];
         for (row, quotient) in witness.quotients.iter().enumerate() {
             for (column, slot) in rebuilt.iter_mut().enumerate() {

@@ -10,15 +10,17 @@ repository = "https://github.com/nanithefkuc/polymat"
 readme = "README.md"
 homepage = "https://github.com/nanithefkuc/polymat"
 categories = ["algorithms", "mathematics", "no-std"]
-exclude = [
-    "/.github",
-    "/.gitignore",
-    "/.lucid",
-    "/.sheaf",
-    "/AGENTS.md",
-    "/BENCHMARKS.md",
-    "/crate.just",
-    "/justfile",
+# Intentional package allowlist: the library source, the declared bench and
+# test targets, and the public doc set. Local tooling state, planning
+# notes, CI definitions, contributor guides, the benchmark harness sources
+# in `external`, and the test suite never enter `cargo package`.
+include = [
+    "src/**",
+    "benches/**",
+    "tests/**",
+    "/README.md",
+    "/CHANGELOG.md",
+    "/LICENSE",
 ]
 
 [features]
@@ -30,8 +32,8 @@ simd = ["std", "fgf/simd"]
 internals = []
 
 [dependencies]
-fgf = { version = "=1.2.1", default-features = false }
-poly-ring = { git = "https://github.com/nanithefkuc/poly-ring", rev = "ed99ccea0d15da2248c033e179c8579ecef4af3e", default-features = false }
+fgf = { version = "=4.2.1", default-features = false }
+poly-ring = { version = "=2.1.0", default-features = false }
 
 [package.metadata.docs.rs]
 all-features = true
@@ -44,6 +46,14 @@ strip = "none"
 
 [[test]]
 name = "normal_oracle"
+required-features = ["internals"]
+
+[[test]]
+name = "slab"
+required-features = ["internals"]
+
+[[test]]
+name = "slab_zero_alloc"
 required-features = ["internals"]
 
 [dev-dependencies]

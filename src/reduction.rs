@@ -8,8 +8,7 @@ use core::cmp::Ordering;
 
 use alloc::vec::Vec;
 
-use fgf::FieldKernels;
-use fgf::field::Elem;
+use fgf::{Elem, FieldBuffer, FieldElem};
 
 use crate::ReduceError;
 
@@ -71,7 +70,7 @@ impl WeakPopovScratch {
 /// shifted row addition. If `column_count()` is less than the shift length,
 /// degree queries for trailing columns must return `None` and coefficient
 /// queries must return zero.
-pub trait WeakPopovRow<F: FieldKernels> {
+pub trait WeakPopovRow<F: FieldBuffer> {
     /// Consumer error type.
     type Error: From<ReduceError>;
 
@@ -82,7 +81,7 @@ pub trait WeakPopovRow<F: FieldKernels> {
     fn degree(&self, column: usize) -> Option<usize>;
 
     /// Returns the coefficient of `X^degree` in one polynomial column.
-    fn coefficient(&self, column: usize, degree: usize) -> F::Elem;
+    fn coefficient(&self, column: usize, degree: usize) -> Elem<F>;
 
     /// Returns the leading term under `shifts`.
     ///
@@ -108,7 +107,7 @@ pub trait WeakPopovRow<F: FieldKernels> {
     /// represented or applied. A failure may leave the row partially updated.
     fn add_scaled_shifted_assign(
         &mut self,
-        scale: F::Elem,
+        scale: Elem<F>,
         pivot: &Self,
         shift: usize,
     ) -> Result<(), Self::Error>;
@@ -121,7 +120,7 @@ pub trait WeakPopovRow<F: FieldKernels> {
 /// row views. If `column_count(row)` is less than the shift length, degree
 /// queries for trailing columns must return `None` and coefficient queries must
 /// return zero.
-pub trait WeakPopovBasis<F: FieldKernels> {
+pub trait WeakPopovBasis<F: FieldBuffer> {
     /// Consumer error type.
     type Error: From<ReduceError>;
 
@@ -135,7 +134,7 @@ pub trait WeakPopovBasis<F: FieldKernels> {
     fn degree(&self, row: usize, column: usize) -> Option<usize>;
 
     /// Returns the coefficient of `X^degree` in one polynomial column.
-    fn coefficient(&self, row: usize, column: usize, degree: usize) -> F::Elem;
+    fn coefficient(&self, row: usize, column: usize, degree: usize) -> Elem<F>;
 
     /// Returns the leading term under `shifts`.
     ///
@@ -167,7 +166,7 @@ pub trait WeakPopovBasis<F: FieldKernels> {
         &mut self,
         target: usize,
         pivot: usize,
-        scale: F::Elem,
+        scale: Elem<F>,
         shift: usize,
         shifts: &[usize],
     ) -> Result<(), Self::Error>;
@@ -177,7 +176,7 @@ struct RowBasis<'a, R>(&'a mut [R]);
 
 impl<F, R> WeakPopovBasis<F> for RowBasis<'_, R>
 where
-    F: FieldKernels,
+    F: FieldBuffer,
     R: WeakPopovRow<F>,
 {
     type Error = R::Error;
@@ -194,7 +193,7 @@ where
         self.0[row].degree(column)
     }
 
-    fn coefficient(&self, row: usize, column: usize, degree: usize) -> F::Elem {
+    fn coefficient(&self, row: usize, column: usize, degree: usize) -> Elem<F> {
         self.0[row].coefficient(column, degree)
     }
 
@@ -210,7 +209,7 @@ where
         &mut self,
         target: usize,
         pivot: usize,
-        scale: F::Elem,
+        scale: Elem<F>,
         shift: usize,
         _shifts: &[usize],
     ) -> Result<(), Self::Error> {
@@ -231,18 +230,22 @@ where
 /// in shifted degree choose the greater column. Every nonzero result row has a
 /// distinct leading column.
 ///
-/// This allocating form creates schedule storage for the call. Use
-/// [`weak_popov_scratch`] to retain it. Row-update callbacks may allocate
-/// independently.
+/// This allocating form creates schedule storage for the call;
+/// [`weak_popov_scratch`] retains it. Row-update callbacks may allocate
+/// independently. The shift vector covers every logical column; trailing
+/// columns follow the [`WeakPopovRow`] zero-extension contract.
 ///
 /// # Errors
 ///
-/// Returns the row's native error or a checked [`ReduceError`]. Any failure
-/// reported after an applied row update, including a callback failure and a
-/// later validation failure, may leave the basis partially reduced.
+/// Returns the row-native callback error, [`ReduceError::ShiftCount`] for
+/// insufficient shifts, [`ReduceError::DegreeOverflow`] for shifted-degree
+/// overflow, [`ReduceError::AllocationFailed`] for schedule reservation,
+/// [`ReduceError::InvalidLeadingTerm`] for inconsistent metadata, or
+/// [`ReduceError::Diverged`] when the iteration ceiling is exhausted.
+/// Failure after an applied update may leave the basis partially reduced.
 pub fn weak_popov<F, R>(basis: &mut [R], shifts: &[usize]) -> Result<(), R::Error>
 where
-    F: FieldKernels,
+    F: FieldBuffer,
     R: WeakPopovRow<F>,
 {
     weak_popov_scratch::<F, R>(basis, shifts, &mut WeakPopovScratch::new())
@@ -263,7 +266,7 @@ pub fn weak_popov_scratch<F, R>(
     scratch: &mut WeakPopovScratch,
 ) -> Result<(), R::Error>
 where
-    F: FieldKernels,
+    F: FieldBuffer,
     R: WeakPopovRow<F>,
 {
     weak_popov_basis_scratch::<F, _>(&mut RowBasis(basis), shifts, scratch)
@@ -288,7 +291,35 @@ pub fn weak_popov_basis_scratch<F, B>(
     scratch: &mut WeakPopovScratch,
 ) -> Result<(), B::Error>
 where
-    F: FieldKernels,
+    F: FieldBuffer,
+    B: WeakPopovBasis<F> + ?Sized,
+{
+    reduce_basis_scratch::<F, B>(basis, shifts, scratch, checked_basis_leading_term::<F, B>)
+}
+
+// Owned adapters derive their degrees directly from normalized entries.
+pub(crate) fn reduce_owned_basis_scratch<F, B>(
+    basis: &mut B,
+    shifts: &[usize],
+    scratch: &mut WeakPopovScratch,
+) -> Result<(), B::Error>
+where
+    F: FieldBuffer,
+    B: WeakPopovBasis<F>,
+{
+    reduce_basis_scratch::<F, B>(basis, shifts, scratch, |basis, row, shifts| {
+        Ok(scan_basis_leading_term::<F, B>(basis, row, shifts)?)
+    })
+}
+
+fn reduce_basis_scratch<F, B>(
+    basis: &mut B,
+    shifts: &[usize],
+    scratch: &mut WeakPopovScratch,
+    leading_term: impl Fn(&B, usize, &[usize]) -> Result<Option<PopovLeadingTerm>, B::Error>,
+) -> Result<(), B::Error>
+where
+    F: FieldBuffer,
     B: WeakPopovBasis<F> + ?Sized,
 {
     validate_shape::<F, B>(basis, shifts)?;
@@ -301,7 +332,7 @@ where
     leading_rows.fill(None);
     let mut collision = None;
     for row in 0..basis.row_count() {
-        let Some(leading) = checked_basis_leading_term::<F, B>(basis, row, shifts)? else {
+        let Some(leading) = leading_term(basis, row, shifts)? else {
             continue;
         };
         ceiling = ceiling.saturating_add(row_measure(columns, leading));
@@ -326,13 +357,18 @@ where
             }
             .into());
         }
-        let target = reduce_checked_pair::<F, B>(basis, left, right, shifts)?;
+        let left_term =
+            leading_term(basis, left, shifts)?.expect("a colliding row has a leading term");
+        let right_term =
+            leading_term(basis, right, shifts)?.expect("a colliding row has a leading term");
+        let target =
+            reduce_pair_with_terms::<F, B>(basis, left, right, left_term, right_term, shifts)?;
         iterations += 1;
 
         if let Some(old_column) = leading_rows.iter().position(|slot| *slot == Some(target)) {
             leading_rows[old_column] = None;
         }
-        let new_leading = checked_basis_leading_term::<F, B>(basis, target, shifts)?;
+        let new_leading = leading_term(basis, target, shifts)?;
         collision = match new_leading {
             None => None,
             Some(leading) => {
@@ -349,7 +385,7 @@ where
         }
 
         for row in 0..basis.row_count() {
-            let Some(leading) = checked_basis_leading_term::<F, B>(basis, row, shifts)? else {
+            let Some(leading) = leading_term(basis, row, shifts)? else {
                 continue;
             };
             if leading_rows[leading.column] == Some(row) {
@@ -376,7 +412,7 @@ where
 #[cfg_attr(not(feature = "internals"), allow(dead_code))]
 pub fn weak_popov_basis_reference<F, B>(basis: &mut B, shifts: &[usize]) -> Result<(), B::Error>
 where
-    F: FieldKernels,
+    F: FieldBuffer,
     B: WeakPopovBasis<F> + ?Sized,
 {
     validate_shape::<F, B>(basis, shifts)?;
@@ -407,7 +443,7 @@ where
 
 fn validate_shape<F, B>(basis: &B, shifts: &[usize]) -> Result<(), B::Error>
 where
-    F: FieldKernels,
+    F: FieldBuffer,
     B: WeakPopovBasis<F> + ?Sized,
 {
     for row in 0..basis.row_count() {
@@ -436,7 +472,7 @@ fn checked_basis_leading_term<F, B>(
     shifts: &[usize],
 ) -> Result<Option<PopovLeadingTerm>, B::Error>
 where
-    F: FieldKernels,
+    F: FieldBuffer,
     B: WeakPopovBasis<F> + ?Sized,
 {
     let reported = basis.leading_term(row, shifts)?;
@@ -458,7 +494,7 @@ fn scan_basis_leading_term<F, B>(
     shifts: &[usize],
 ) -> Result<Option<PopovLeadingTerm>, ReduceError>
 where
-    F: FieldKernels,
+    F: FieldBuffer,
     B: WeakPopovBasis<F> + ?Sized,
 {
     scan_leading_term(shifts, |column| basis.degree(row, column))
@@ -469,7 +505,7 @@ fn scan_row_leading_term<F, R>(
     shifts: &[usize],
 ) -> Result<Option<PopovLeadingTerm>, ReduceError>
 where
-    F: FieldKernels,
+    F: FieldBuffer,
     R: WeakPopovRow<F> + ?Sized,
 {
     scan_leading_term(shifts, |column| row.degree(column))
@@ -506,7 +542,7 @@ fn first_scanned_collision<F, B>(
     shifts: &[usize],
 ) -> Result<Option<(usize, usize)>, B::Error>
 where
-    F: FieldKernels,
+    F: FieldBuffer,
     B: WeakPopovBasis<F> + ?Sized,
 {
     for right in 0..basis.row_count() {
@@ -525,23 +561,6 @@ where
     Ok(None)
 }
 
-fn reduce_checked_pair<F, B>(
-    basis: &mut B,
-    left: usize,
-    right: usize,
-    shifts: &[usize],
-) -> Result<usize, B::Error>
-where
-    F: FieldKernels,
-    B: WeakPopovBasis<F> + ?Sized,
-{
-    let left_term = checked_basis_leading_term::<F, B>(basis, left, shifts)?
-        .expect("a colliding row has a leading term");
-    let right_term = checked_basis_leading_term::<F, B>(basis, right, shifts)?
-        .expect("a colliding row has a leading term");
-    reduce_pair_with_terms::<F, B>(basis, left, right, left_term, right_term, shifts)
-}
-
 fn reduce_scanned_pair<F, B>(
     basis: &mut B,
     left: usize,
@@ -549,7 +568,7 @@ fn reduce_scanned_pair<F, B>(
     shifts: &[usize],
 ) -> Result<usize, B::Error>
 where
-    F: FieldKernels,
+    F: FieldBuffer,
     B: WeakPopovBasis<F> + ?Sized,
 {
     let left_term = scan_basis_leading_term::<F, B>(basis, left, shifts)?
@@ -568,7 +587,7 @@ fn reduce_pair_with_terms<F, B>(
     shifts: &[usize],
 ) -> Result<usize, B::Error>
 where
-    F: FieldKernels,
+    F: FieldBuffer,
     B: WeakPopovBasis<F> + ?Sized,
 {
     let target_is_left = match left_term.degree.cmp(&right_term.degree) {

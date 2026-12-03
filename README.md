@@ -4,16 +4,10 @@
 
 # polymat — Polynomial Matrices and Modules
 
-`polymat` owns matrices and finitely generated row modules over Fq[x]: checked
-storage, shifted reduction, kernels, membership, solving, structured module
-bases, and normal forms. It is not a field library, scalar polynomial ring,
-ordinary matrix solver, or decoding engine: field arithmetic comes from
-[`fgf`](https://github.com/nanithefkuc/fgf), scalar polynomial arithmetic
-composes [`poly-ring`](https://github.com/nanithefkuc/poly-ring), and
-ordinary Fq matrix storage and Gaussian elimination remain in
-[`gfm`](https://github.com/nanithefkuc/gfm). Interpolation geometry, shifts
-chosen from code parameters, candidate selection, and decoding decisions stay
-in consuming engines, as do their coefficient slabs.
+`polymat` provides matrices and finitely generated row modules over Fq[x]:
+checked polynomial-matrix storage, shifted weak and canonical Popov reduction,
+kernels, membership, exact solving, approximant and confluent interpolation
+bases, simultaneous Padé relations, and Hermite/Smith normal forms.
 
 ## Installation
 
@@ -39,7 +33,17 @@ poly-ring = { version = "=2.1.0", default-features = false }
 
 ## Quick start
 
-Reduce a matrix to canonical Popov form under zero shifts:
+Two common entry points are **module reduction** (turning arbitrary row
+generators into a minimal-degree basis) and **approximant bases** (finding all
+low-degree polynomial rows `p` satisfying `p * F ≡ 0 mod x^orders`).
+
+- Use `reduce_weak_popov` (or `reduce_weak_popov_tracked` when you also need
+  the unimodular transform `U` with `U * A = R`) when distinct shifted leading
+  columns suffice.
+- Use `reduce_popov` when you need the unique monic, column-reduced canonical
+  form.
+- Use `approximant_basis` for order-bounded linear congruences such as key
+  equations, Padé relations, and interpolation modules.
 
 ```rust
 use fgf::{Elem, FiniteField, binary};
@@ -48,11 +52,13 @@ use polymat::PolynomialMatrix;
 
 type Gf8 = FiniteField<2, 8, binary::Polynomial<{ binary::AES }>>;
 
-fn poly(c: &[u8]) -> Polynomial<Gf8> {
-    Polynomial::from_coefficients(&c.iter().map(|&v| Elem::<Gf8>::from_raw(v))
-        .collect::<Vec<_>>()).unwrap()
+fn poly(coeffs: &[u8]) -> Polynomial<Gf8> {
+    let elems: Vec<_> = coeffs.iter().map(|&v| Elem::<Gf8>::from_raw(v)).collect();
+    Polynomial::from_coefficients(&elems).unwrap()
 }
 
+// 1. Reduce [[x, 1], [1, 0]] to canonical row Popov form under uniform shifts [0, 0].
+//    Row operations preserve the Fq[x] row module while minimizing shifted row degrees.
 let mut matrix = PolynomialMatrix::from_entries(
     2,
     2,
@@ -62,7 +68,8 @@ let mut matrix = PolynomialMatrix::from_entries(
 matrix.reduce_popov(&[0, 0]).unwrap();
 assert!(matrix.is_popov(&[0, 0]));
 
-// Rows of the basis vanish modulo x^2 in every column.
+// 2. Compute a canonical shifted approximant basis for F = [[1, x], [0, 1]]:
+//    every row p of `result.basis` satisfies (p * F)[j] ≡ 0 (mod x^2) for j = 0, 1.
 let input = PolynomialMatrix::from_entries(
     2,
     2,
@@ -71,6 +78,7 @@ let input = PolynomialMatrix::from_entries(
 .unwrap();
 let result = input.approximant_basis(&[2, 2], &[0, 0]).unwrap();
 assert_eq!(result.basis.shape(), (2, 2));
+assert_eq!(result.independent_constraints, 4);
 ```
 
 ## Capabilities
@@ -100,10 +108,16 @@ separate allocation feature.
 
 ## Platforms and backends
 
-The crate owns no architecture-specific kernels or dispatch ladder of its
-own. Polynomial operations reach `fgf`'s packed SIMD tiers through
-`poly-ring` when `simd` is enabled, and fall back to portable scalar
-arithmetic otherwise.
+`polymat` supports all platforms and backends that `fgf` supports (with `simd`
+enabled; AVX-512 `v4x` is not forwarded):
+
+| Target | Backends (`default` / `simd`) | `--no-default-features` |
+| --- | --- | --- |
+| `x86_64` | `v3_gfni_crypto` (AVX2 + GFNI/VAES), `v3` (AVX2), `v2` (SSSE3/SSE4.2), `scalar` | `scalar` (`no_std` + `alloc`) |
+| `aarch64`, `wasm32`, other targets | `scalar` | `scalar` (`no_std` + `alloc`) |
+
+Backends are selected automatically at runtime and can be downgraded with
+`SIMD_BACKEND=<tier>`.
 
 ## Layout and safety
 

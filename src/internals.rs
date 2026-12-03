@@ -12,13 +12,13 @@
 //! stable surface is the crate root; `minor_gcd` and these APIs are
 //! reachable only through this facade.
 
-pub use crate::approximant::approximant_basis_scalar_reference;
-pub use crate::matrix::{
+pub use crate::basis::approximant::approximant_basis_scalar_reference;
+pub use crate::matrix::reference::{
     reduce_weak_popov_owned_reference, reduce_weak_popov_tracked_owned_reference,
 };
-pub use crate::normal::{leibniz_determinant, minor_gcd};
-pub use crate::reduction::weak_popov_basis_reference;
-pub use crate::slab::{
+pub use crate::normal::det::{leibniz_determinant, minor_gcd};
+pub use crate::reduction::slab::{
     SlabWorkspace, reduce_weak_popov_slab_scratch, reduce_weak_popov_slab_with_initial_width,
     reduce_weak_popov_tracked_slab_scratch, reduce_weak_popov_tracked_slab_with_initial_width,
 };
+pub use crate::reduction::weak_popov_basis_reference;

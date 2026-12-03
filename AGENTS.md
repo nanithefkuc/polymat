@@ -4,7 +4,9 @@
 arithmetic comes from `fgf`; scalar polynomial arithmetic composes `poly-ring`.
 Ordinary Fq matrix storage and Gaussian elimination remain in `gfm`.
 Interpolation geometry, shifts chosen from code parameters, candidate selection,
-and decoding decisions stay in consuming engines, as do their coefficient slabs.
+and decoding decisions stay in consuming engines, as do their coefficient slabs;
+`polymat`'s own reduction slab is private and follows the `fgf::ops` rule under
+Change discipline.
 
 ## Required workflow
 
@@ -12,15 +14,18 @@ Routine commands run from the crate root through the shared `just` surface:
 
 ```sh
 just test
+just test-tiers-strict
 just features
 just lint
 just doc
 just validate
 ```
 
-`just test` exercises all features. `just features` exercises no-default,
-default, and all-feature closures. `just lint` checks formatting and runs
-Clippy at both feature ends; `just doc` denies rustdoc warnings.
+`just test` exercises all features. `just test-tiers-strict` forces each tier
+in `TIERS` with `SIMD_BACKEND` and `POLYMAT_REQUIRE_TIER`, so a silent
+downgrade fails instead of passing as a weaker arm. `just features` exercises
+no-default, default, and all-feature closures. `just lint` checks formatting
+and runs Clippy at both feature ends; `just doc` denies rustdoc warnings.
 `just validate` is the pull-request gate, including coverage.
 
 The crate uses edition 2024 and MSRV 1.93. `justfile` is a byte-identical
@@ -59,8 +64,10 @@ in `crate.just`.
 - Only the integration tests `tests/zero_alloc.rs` and `tests/slab_zero_alloc.rs`
   contain `unsafe`: test-only counting `GlobalAlloc` wrappers that delegate
   to `std::alloc::System`. The library carries none.
-- New subtrees use module-named files beside their directories. `src/lib.rs`
-  holds crate documentation, declarations, and root re-exports.
+- `src/` uses a two-level module layout: `matrix/`, `reduction/`, `basis/`,
+  and `normal/` hold their operation subtrees with module-named files beside
+  their directories and no `mod.rs`. `src/lib.rs` holds crate documentation,
+  declarations, and root re-exports.
 - Error types retain manual `Display` implementations and `std::error::Error`
   integration behind `std`.
 
@@ -95,9 +102,19 @@ schedule.
 
 `TIERS` is `v3_gfni_crypto v3 v2 scalar`: polynomial operations reach
 `poly-ring`'s `fgf::ops` packed SIMD paths when `simd` is enabled, so tier
-runs are meaningful. `MIRI` is empty because unsafe code is forbidden. `COV_IGNORE` is empty;
-every source line counts toward coverage. Regression tests defend behavior,
-not source text, forwarding structure, or exact error prose.
+runs are meaningful. `MIRI` is empty: the library forbids unsafe code, and
+the test-only counting `GlobalAlloc` wrappers in `tests/zero_alloc.rs` and
+`tests/slab_zero_alloc.rs` listed above are its only unsafe residue.
+`COV_IGNORE` is empty; every source line counts toward coverage.
+`COV_EMULATED_TIERS` is `v3_gfni_crypto`: hosted runners differ in CPU
+generation and `SIMD_BACKEND` only downgrades, so that tier's coverage shard
+runs every test process under Intel SDE through
+`.github/scripts/sde-runner.sh`. `just cover-shard <shard>` writes one
+shard's `.profraw` files plus a build-identity record into
+`coverage-<shard>/`, and `just cover-merge` verifies every shard came from
+the same tree and toolchain before enforcing the coverage gate across all
+shards. Regression tests defend behavior, not source text, forwarding
+structure, or exact error prose.
 
 ## Benchmarks
 

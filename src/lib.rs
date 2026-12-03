@@ -25,24 +25,21 @@
 
 extern crate alloc;
 
-mod approximant;
-mod congruence;
+mod basis;
 mod error;
-mod interpolation;
 mod kernel;
 mod matrix;
 mod normal;
-mod popov;
 mod reduction;
-mod slab;
 
 #[cfg(feature = "internals")]
 pub mod internals;
 
-pub use approximant::ApproximantBasis;
-pub use congruence::CongruenceCertificate;
+pub use basis::{
+    ApproximantBasis, CongruenceCertificate, InterpolationBasis, InterpolationConstraint,
+    PadeRelation,
+};
 pub use error::ReduceError;
-pub use interpolation::{InterpolationBasis, InterpolationConstraint, PadeRelation};
 pub use kernel::{ExactSolution, MembershipWitness};
 pub use matrix::{MatrixError, PolynomialMatrix, ShiftPreparation};
 pub use normal::{HermiteForm, SmithForm};

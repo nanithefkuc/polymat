@@ -1,8 +1,8 @@
 //! Owned rectangular matrices over Fq\[x\].
 //!
 //! The matrix owns an m-by-n row-major vector of normalized [`Polynomial`]
-//! entries, including the empty 0-by-n and m-by-0 shapes. Checked
-//! construction, entry access, and destination-first arithmetic compose the
+//! entries, including shapes without rows or columns. Checked
+//! construction, entry access, and staged output arithmetic compose the
 //! public scalar operations of `poly-ring`; no polynomial arithmetic is
 //! re-implemented here.
 
@@ -10,20 +10,60 @@ use alloc::vec::Vec;
 use core::fmt;
 
 use crate::ReduceError;
-use crate::reduction::{WeakPopovBasis, weak_popov_basis_scratch};
-use fgf::kernel::FieldKernels;
-use poly_ring::{Polynomial, PolynomialError};
+use crate::reduction::{WeakPopovBasis, reduce_owned_basis_scratch};
+use fgf::{Elem, FieldBuffer};
+use poly_ring::poly::Polynomial;
+use poly_ring::{AllocationError, DivisionError, RemainderError};
 
-/// A checked operation on an owned polynomial matrix failed.
+/// A pair of disjoint mutable row slices borrowed from a [`PolynomialMatrix`].
+pub(crate) type RowPairMut<'a, F> = (&'a mut [Polynomial<F>], &'a mut [Polynomial<F>]);
+
+/// A geometry, allocation, shift, polynomial, or reduction error.
+///
+/// A well-shaped problem without a polynomial solution is an answer, not
+/// an error: the affected constructors report it as `Ok(None)`.
 #[derive(Debug, Clone, PartialEq, Eq)]
 #[non_exhaustive]
 pub enum MatrixError {
-    /// A checked row, column, or degree product overflowed `usize`, or two
-    /// shapes disagreed.
+    /// A row, column, or degree calculation overflows `usize`.
     GeometryOverflow {
         /// Static description of the failing check.
         context: &'static str,
     },
+    /// A length, count, dimension, or size disagrees with the required value.
+    /// For two-dimensional shape checks the first differing dimension is
+    /// reported.
+    DimensionMismatch {
+        /// Static description of the failing check.
+        context: &'static str,
+        /// Required length, count, or dimension.
+        expected: usize,
+        /// Supplied length, count, or dimension.
+        found: usize,
+    },
+    /// Coordinates lie outside the matrix shape.
+    IndexOutOfBounds {
+        /// Requested row coordinate.
+        row: usize,
+        /// Requested column coordinate.
+        column: usize,
+        /// Matrix rows.
+        rows: usize,
+        /// Matrix columns.
+        columns: usize,
+    },
+    /// A congruence modulus is the zero polynomial.
+    ZeroModulus {
+        /// Column carrying the zero modulus.
+        column: usize,
+    },
+    /// An input that must carry at least one series is empty.
+    EmptyInput {
+        /// Static description of the failing check.
+        context: &'static str,
+    },
+    /// The input is not in shifted weak Popov form under the given shifts.
+    NotWeakPopov,
     /// Storage for entries or scratch could not be reserved.
     AllocationFailed {
         /// Number of entries requested.
@@ -43,8 +83,8 @@ pub enum MatrixError {
         /// Maximum signed shift observed.
         maximum: i64,
     },
-    /// A supporting polynomial operation failed.
-    Polynomial(PolynomialError),
+    /// A supporting polynomial buffer could not be reserved.
+    Polynomial(AllocationError),
     /// An owned-basis reduction failed validation or termination.
     Reduction(ReduceError),
 }
@@ -58,9 +98,25 @@ impl fmt::Display for MatrixError {
 #[cfg(feature = "std")]
 impl std::error::Error for MatrixError {}
 
-impl From<PolynomialError> for MatrixError {
-    fn from(error: PolynomialError) -> Self {
+impl From<AllocationError> for MatrixError {
+    fn from(error: AllocationError) -> Self {
         Self::Polynomial(error)
+    }
+}
+
+impl MatrixError {
+    pub(crate) fn from_nonzero_divisor(error: RemainderError) -> Self {
+        match error {
+            RemainderError::Allocation(error) => Self::Polynomial(error),
+            _ => unreachable!("division uses a nonzero polynomial pivot or gcd"),
+        }
+    }
+
+    pub(crate) fn from_exact_division(error: DivisionError) -> Self {
+        match error {
+            DivisionError::Allocation(error) => Self::Polynomial(error),
+            _ => unreachable!("Bareiss elimination divides exactly by its prior nonzero pivot"),
+        }
     }
 }
 
@@ -87,19 +143,23 @@ pub struct ShiftPreparation {
 impl ShiftPreparation {
     /// Normalizes signed `shifts` by subtracting their minimum.
     ///
+    /// An empty slice yields empty shifts with offset `0`: the only valid
+    /// shift vector for a matrix with no columns.
+    ///
     /// # Errors
     ///
-    /// Returns [`MatrixError::ShiftSpan`] when the input is empty or its span
+    /// Returns [`MatrixError::ShiftSpan`] when the span of the input
     /// overflows `usize`.
     pub fn from_signed(shifts: &[i64]) -> Result<Self, MatrixError> {
+        if shifts.is_empty() {
+            return Ok(Self {
+                shifts: Vec::new(),
+                offset: 0,
+            });
+        }
         let (&minimum, &maximum) = match (shifts.iter().min(), shifts.iter().max()) {
             (Some(minimum), Some(maximum)) => (minimum, maximum),
-            (None, None) => {
-                return Err(MatrixError::ShiftSpan {
-                    minimum: 0,
-                    maximum: 0,
-                });
-            }
+            (None, None) => unreachable!("nonempty slice has extrema"),
             (None, Some(_)) | (Some(_), None) => unreachable!("min and max agree on emptiness"),
         };
         let span = usize::try_from(i128::from(maximum) - i128::from(minimum))
@@ -126,20 +186,21 @@ impl ShiftPreparation {
 /// no entries, and logical trailing zero columns are part of the shape, never
 /// dropped by entry normalization.
 #[derive(Debug, Clone, PartialEq, Eq)]
-pub struct PolynomialMatrix<F: FieldKernels> {
+pub struct PolynomialMatrix<F: FieldBuffer> {
     rows: usize,
     columns: usize,
     entries: Vec<Polynomial<F>>,
 }
 
-impl<F: FieldKernels> PolynomialMatrix<F> {
+impl<F: FieldBuffer> PolynomialMatrix<F> {
     /// Builds an m-by-n matrix from row-major `entries`, normalizing each
     /// entry to the canonical representation.
     ///
     /// # Errors
     ///
     /// Returns [`MatrixError::GeometryOverflow`] when `rows * columns`
-    /// overflows or disagrees with the entry count.
+    /// overflows, and [`MatrixError::DimensionMismatch`] when the product
+    /// disagrees with the entry count.
     pub fn from_entries(
         rows: usize,
         columns: usize,
@@ -151,8 +212,10 @@ impl<F: FieldKernels> PolynomialMatrix<F> {
                 context: "polynomial matrix entries",
             })?;
         if count != entries.len() {
-            return Err(MatrixError::GeometryOverflow {
+            return Err(MatrixError::DimensionMismatch {
                 context: "polynomial matrix entries",
+                expected: count,
+                found: entries.len(),
             });
         }
         for entry in &mut entries {
@@ -223,8 +286,8 @@ impl<F: FieldKernels> PolynomialMatrix<F> {
     ///
     /// # Errors
     ///
-    /// Returns [`MatrixError::GeometryOverflow`] when the index product
-    /// overflows or the coordinates are out of bounds.
+    /// Returns [`MatrixError::IndexOutOfBounds`] when the coordinates are
+    /// out of bounds.
     pub fn set_entry(
         &mut self,
         row: usize,
@@ -237,6 +300,71 @@ impl<F: FieldKernels> PolynomialMatrix<F> {
         Ok(())
     }
 
+    /// Consumes the matrix into its shape and row-major entries.
+    ///
+    /// The pair round-trips [`PolynomialMatrix::from_entries`]: the entry
+    /// count always equals `rows * columns`, including the empty shapes.
+    #[must_use]
+    pub fn into_entries(self) -> ((usize, usize), Vec<Polynomial<F>>) {
+        ((self.rows, self.columns), self.entries)
+    }
+
+    /// Returns the borrowed entries of `row`, or `None` when out of bounds.
+    ///
+    /// The slice borrows the matrix, so no mutable aliasing escapes; use
+    /// [`PolynomialMatrix::set_entry`] to modify entries.
+    #[must_use]
+    pub fn row(&self, row: usize) -> Option<&[Polynomial<F>]> {
+        if row >= self.rows {
+            return None;
+        }
+        let start = row.checked_mul(self.columns)?;
+        self.entries.get(start..start.checked_add(self.columns)?)
+    }
+
+    /// Returns a mutable slice of the entries in `row`, or `None` when out of bounds.
+    pub(crate) fn row_mut(&mut self, row: usize) -> Option<&mut [Polynomial<F>]> {
+        if row >= self.rows {
+            return None;
+        }
+        let start = row.checked_mul(self.columns)?;
+        let end = start.checked_add(self.columns)?;
+        self.entries.get_mut(start..end)
+    }
+
+    /// Borrows two distinct rows mutably without cloning.
+    ///
+    /// Returns `None` if `first == second` or either index is out of bounds.
+    pub(crate) fn row_pair_mut(
+        &mut self,
+        first: usize,
+        second: usize,
+    ) -> Option<RowPairMut<'_, F>> {
+        if first == second || first >= self.rows || second >= self.rows {
+            return None;
+        }
+        let columns = self.columns;
+        if first < second {
+            let split = second.checked_mul(columns)?;
+            let (left, right) = self.entries.split_at_mut(split);
+            let first_start = first.checked_mul(columns)?;
+            let first_end = first_start.checked_add(columns)?;
+            Some((
+                left.get_mut(first_start..first_end)?,
+                right.get_mut(..columns)?,
+            ))
+        } else {
+            let split = first.checked_mul(columns)?;
+            let (left, right) = self.entries.split_at_mut(split);
+            let second_start = second.checked_mul(columns)?;
+            let second_end = second_start.checked_add(columns)?;
+            Some((
+                right.get_mut(..columns)?,
+                left.get_mut(second_start..second_end)?,
+            ))
+        }
+    }
+
     /// Returns the transpose, exchanging rows and columns.
     ///
     /// # Errors
@@ -244,12 +372,8 @@ impl<F: FieldKernels> PolynomialMatrix<F> {
     /// Returns [`MatrixError::AllocationFailed`] when the transposed entry
     /// vector cannot be reserved.
     pub fn transposed(&self) -> Result<Self, MatrixError> {
-        let count = self
-            .rows
-            .checked_mul(self.columns)
-            .ok_or(MatrixError::GeometryOverflow {
-                context: "polynomial matrix entries",
-            })?;
+        // The entry count is the shape product by construction.
+        let count = self.entries.len();
         let mut entries = Vec::new();
         entries
             .try_reserve_exact(count)
@@ -275,9 +399,9 @@ impl<F: FieldKernels> PolynomialMatrix<F> {
     ///
     /// # Errors
     ///
-    /// Returns [`MatrixError::GeometryOverflow`] for mismatched shapes or an
-    /// overflowing entry count, [`MatrixError::AllocationFailed`] when the
-    /// staged matrix cannot be reserved, or the polynomial error.
+    /// Returns [`MatrixError::DimensionMismatch`] when the shapes differ,
+    /// [`MatrixError::AllocationFailed`] when the staged matrix cannot be
+    /// reserved, or the polynomial error.
     pub fn add_into(&self, other: &Self, out: &mut Self) -> Result<(), MatrixError> {
         self.checked_same_shape(other)?;
         let mut staged = Self::zeros(self.rows, self.columns)?;
@@ -321,9 +445,8 @@ impl<F: FieldKernels> PolynomialMatrix<F> {
     ///
     /// # Errors
     ///
-    /// Returns [`MatrixError::GeometryOverflow`] for an inner-dimension
-    /// mismatch or an overflowing index product, plus reservation and
-    /// polynomial errors.
+    /// Returns [`MatrixError::DimensionMismatch`] for an inner-dimension
+    /// mismatch, plus reservation and polynomial errors.
     pub fn mul_into(&self, other: &Self, out: &mut Self) -> Result<(), MatrixError> {
         self.mul_truncated_into(other, usize::MAX, out)
     }
@@ -343,8 +466,10 @@ impl<F: FieldKernels> PolynomialMatrix<F> {
         out: &mut Self,
     ) -> Result<(), MatrixError> {
         if self.columns != other.rows {
-            return Err(MatrixError::GeometryOverflow {
+            return Err(MatrixError::DimensionMismatch {
                 context: "polynomial matrix inner dimension",
+                expected: self.columns,
+                found: other.rows,
             });
         }
         let mut staged = Self::zeros(self.rows, other.columns)?;
@@ -381,13 +506,9 @@ impl<F: FieldKernels> PolynomialMatrix<F> {
     ///
     /// Returns [`MatrixError::AllocationFailed`] when the output buffer
     /// cannot be reserved.
-    pub fn evaluate_to_vec(&self, point: F::Elem) -> Result<Vec<F::Elem>, MatrixError> {
-        let count = self
-            .rows
-            .checked_mul(self.columns)
-            .ok_or(MatrixError::GeometryOverflow {
-                context: "polynomial matrix entries",
-            })?;
+    pub fn evaluate_to_vec(&self, point: Elem<F>) -> Result<Vec<Elem<F>>, MatrixError> {
+        // The entry count is the shape product by construction.
+        let count = self.entries.len();
         let mut values = Vec::new();
         values
             .try_reserve_exact(count)
@@ -401,35 +522,33 @@ impl<F: FieldKernels> PolynomialMatrix<F> {
     /// Reduces the rows to shifted weak Popov form with exactly `n` shifts.
     ///
     /// Zero rows are allowed; every nonzero result row has a distinct
-    /// leading column. Any failure reported after an applied row update,
-    /// including a callback failure and a later [`MatrixError::Reduction`]
-    /// validation or termination failure, may leave the matrix partially
-    /// reduced; no rollback is performed.
+    /// leading column. The reduction runs on a packed copy of the rows, so a
+    /// reduction failure leaves the matrix unchanged; an allocation failure
+    /// while writing the result back may leave it partially written.
     ///
     /// # Errors
     ///
     /// Returns [`MatrixError::ShiftCount`] when `shifts` does not hold
-    /// exactly one entry per column, or the reduction error.
+    /// exactly one entry per column, [`MatrixError::Reduction`] when the
+    /// reduction fails validation or termination, [`MatrixError::GeometryOverflow`]
+    /// when the packed layout exceeds `usize`, and
+    /// [`MatrixError::AllocationFailed`] or [`MatrixError::Polynomial`] when
+    /// a buffer cannot be reserved.
     pub fn reduce_weak_popov(&mut self, shifts: &[usize]) -> Result<(), MatrixError> {
-        if shifts.len() != self.columns {
-            return Err(MatrixError::ShiftCount {
-                columns: self.columns,
-                shifts: shifts.len(),
-            });
+        if self.is_already_weak_popov(shifts)? {
+            return Ok(());
         }
-        let mut adapter = MatrixRows { matrix: self };
-        let mut scratch = crate::WeakPopovScratch::new();
-        weak_popov_basis_scratch::<F, _>(&mut adapter, shifts, &mut scratch)?;
-        Ok(())
+        crate::slab::reduce_weak_popov_slab(self, shifts)
     }
+
     /// Reduces the rows with an explicit unimodular transformation witness.
     ///
     /// Returns `U` with `U * self = R`, where `R` is `self` reduced to
-    /// shifted weak Popov form. `U` starts as the m-by-m identity and is
-    /// updated inside the row-update callback before the polynomial update
-    /// runs, so a polynomial failure leaves `U` one step ahead of `R`;
-    /// both matrices inherit the reducer's no-rollback contract. Only row
-    /// additions are tracked; no swaps or scalings are performed.
+    /// shifted weak Popov form. Only row additions are tracked; no swaps or
+    /// scalings are performed. The reduction runs on packed copies of the
+    /// rows, and `U` is assembled before the reduced rows are written back,
+    /// so a reduction failure leaves the matrix unchanged; an allocation
+    /// failure while writing back may leave it partially written.
     ///
     /// # Errors
     ///
@@ -438,33 +557,62 @@ impl<F: FieldKernels> PolynomialMatrix<F> {
         &mut self,
         shifts: &[usize],
     ) -> Result<PolynomialMatrix<F>, MatrixError> {
+        if self.is_already_weak_popov(shifts)? {
+            return PolynomialMatrix::identity(self.rows);
+        }
+        crate::slab::reduce_weak_popov_tracked_slab(self, shifts)
+    }
+
+    /// Checks whether `self` is already in shifted weak Popov form without
+    /// allocating a packed slab.
+    fn is_already_weak_popov(&self, shifts: &[usize]) -> Result<bool, MatrixError> {
         if shifts.len() != self.columns {
             return Err(MatrixError::ShiftCount {
                 columns: self.columns,
                 shifts: shifts.len(),
             });
         }
-        let mut transform = Self::identity(self.rows)?;
-        {
-            let mut adapter = TrackedRows {
-                matrix: self,
-                transform: &mut transform,
-            };
-            let mut scratch = crate::WeakPopovScratch::new();
-            weak_popov_basis_scratch::<F, _>(&mut adapter, shifts, &mut scratch)?;
+        if self.rows == 0 || self.columns == 0 {
+            return Ok(true);
         }
-        Ok(transform)
+        let mut seen = alloc::vec![false; self.columns];
+        for row in 0..self.rows {
+            let mut best: Option<(usize, usize)> = None;
+            let row_entries = &self.entries[row * self.columns..(row + 1) * self.columns];
+            for (column, (entry, &shift)) in row_entries.iter().zip(shifts.iter()).enumerate() {
+                let Some(degree) = entry.degree() else {
+                    continue;
+                };
+                let shifted = degree.checked_add(shift).ok_or(MatrixError::Reduction(
+                    ReduceError::DegreeOverflow { degree, shift },
+                ))?;
+                if best.is_none_or(|(best_shifted, best_col)| {
+                    (shifted, column) > (best_shifted, best_col)
+                }) {
+                    best = Some((shifted, column));
+                }
+            }
+            if let Some((_, lead_col)) = best {
+                if seen[lead_col] {
+                    return Ok(false);
+                }
+                seen[lead_col] = true;
+            }
+        }
+        Ok(true)
     }
 
     /// Reduces with signed shifts normalized by common-offset subtraction.
     ///
-    /// Returns the [`ShiftPreparation`] carrying the normalized shifts and
+    /// Empty input yields empty shifts with a zero offset, the only valid
+    /// shift vector for a matrix without columns. Returns the
+    /// [`ShiftPreparation`] carrying the normalized shifts and
     /// the subtracted offset.
     ///
     /// # Errors
     ///
     /// Returns the same errors as [`PolynomialMatrix::reduce_weak_popov`],
-    /// plus [`MatrixError::ShiftSpan`] for an empty or unrepresentable span.
+    /// plus [`MatrixError::ShiftSpan`] for an unrepresentable shift span.
     pub fn reduce_weak_popov_signed(
         &mut self,
         shifts: &[i64],
@@ -476,36 +624,112 @@ impl<F: FieldKernels> PolynomialMatrix<F> {
 
     fn checked_index(&self, row: usize, column: usize) -> Result<usize, MatrixError> {
         if row >= self.rows || column >= self.columns {
-            return Err(MatrixError::GeometryOverflow {
-                context: "polynomial matrix index",
+            return Err(MatrixError::IndexOutOfBounds {
+                row,
+                column,
+                rows: self.rows,
+                columns: self.columns,
             });
         }
-        row.checked_mul(self.columns)
+        // In-bounds coordinates index strictly below `rows * columns`, and
+        // the entry vector holds exactly that many elements, so the
+        // row-major product cannot overflow.
+        let index = row
+            .checked_mul(self.columns)
             .and_then(|base| base.checked_add(column))
-            .ok_or(MatrixError::GeometryOverflow {
-                context: "polynomial matrix index",
-            })
+            .expect("in-bounds coordinates fit the row-major entry count");
+        Ok(index)
     }
 
     fn checked_same_shape(&self, other: &Self) -> Result<(), MatrixError> {
-        if self.rows != other.rows || self.columns != other.columns {
-            return Err(MatrixError::GeometryOverflow {
+        if self.rows != other.rows {
+            return Err(MatrixError::DimensionMismatch {
                 context: "polynomial matrix shape",
+                expected: self.rows,
+                found: other.rows,
+            });
+        }
+        if self.columns != other.columns {
+            return Err(MatrixError::DimensionMismatch {
+                context: "polynomial matrix shape",
+                expected: self.columns,
+                found: other.columns,
             });
         }
         Ok(())
     }
 }
 
+/// Reduces the rows in place through per-entry polynomial row updates.
+///
+/// Serves as the owned-entry control for the slab reduction behind
+/// [`PolynomialMatrix::reduce_weak_popov`]. A failure reported after an
+/// applied row update may leave the matrix partially reduced.
+///
+/// # Errors
+///
+/// Returns [`MatrixError::ShiftCount`] when `shifts` does not hold exactly
+/// one entry per column, or the reduction error.
+#[cfg_attr(not(feature = "internals"), allow(dead_code))]
+pub fn reduce_weak_popov_owned_reference<F: FieldBuffer>(
+    matrix: &mut PolynomialMatrix<F>,
+    shifts: &[usize],
+) -> Result<(), MatrixError> {
+    if shifts.len() != matrix.columns {
+        return Err(MatrixError::ShiftCount {
+            columns: matrix.columns,
+            shifts: shifts.len(),
+        });
+    }
+    let mut adapter = MatrixRows { matrix };
+    let mut scratch = crate::WeakPopovScratch::new();
+    reduce_owned_basis_scratch::<F, _>(&mut adapter, shifts, &mut scratch)
+}
+
+/// Reduces the rows in place through per-entry polynomial row updates and
+/// returns the unimodular witness of every row addition.
+///
+/// Serves as the owned-entry control for the slab reduction behind
+/// [`PolynomialMatrix::reduce_weak_popov_tracked`]. A failure reported
+/// after an applied row update may leave both matrices partially reduced.
+///
+/// # Errors
+///
+/// Returns [`MatrixError::ShiftCount`] when `shifts` does not hold exactly
+/// one entry per column, or the reduction error.
+#[cfg_attr(not(feature = "internals"), allow(dead_code))]
+pub fn reduce_weak_popov_tracked_owned_reference<F: FieldBuffer>(
+    matrix: &mut PolynomialMatrix<F>,
+    shifts: &[usize],
+) -> Result<PolynomialMatrix<F>, MatrixError> {
+    if shifts.len() != matrix.columns {
+        return Err(MatrixError::ShiftCount {
+            columns: matrix.columns,
+            shifts: shifts.len(),
+        });
+    }
+    let mut transform = PolynomialMatrix::identity(matrix.rows)?;
+    {
+        let mut adapter = TrackedRows {
+            matrix,
+            transform: &mut transform,
+        };
+        let mut scratch = crate::WeakPopovScratch::new();
+        reduce_owned_basis_scratch::<F, _>(&mut adapter, shifts, &mut scratch)?;
+    }
+    Ok(transform)
+}
+
+#[cfg_attr(not(feature = "internals"), allow(dead_code))]
 /// Row view borrowing target and pivot rows out of one backing vector.
 ///
 /// `split_at_mut` yields disjoint borrows; the cost is one split per row
 /// update with no copied coefficients.
-struct MatrixRows<'a, F: FieldKernels> {
+struct MatrixRows<'a, F: FieldBuffer> {
     matrix: &'a mut PolynomialMatrix<F>,
 }
 
-impl<F: FieldKernels> WeakPopovBasis<F> for MatrixRows<'_, F> {
+impl<F: FieldBuffer> WeakPopovBasis<F> for MatrixRows<'_, F> {
     type Error = MatrixError;
 
     fn row_count(&self) -> usize {
@@ -520,7 +744,7 @@ impl<F: FieldKernels> WeakPopovBasis<F> for MatrixRows<'_, F> {
         self.matrix.entries[row * self.matrix.columns + column].degree()
     }
 
-    fn coefficient(&self, row: usize, column: usize, degree: usize) -> F::Elem {
+    fn coefficient(&self, row: usize, column: usize, degree: usize) -> Elem<F> {
         self.matrix.entries[row * self.matrix.columns + column].coefficient(degree)
     }
 
@@ -528,7 +752,7 @@ impl<F: FieldKernels> WeakPopovBasis<F> for MatrixRows<'_, F> {
         &mut self,
         target: usize,
         pivot: usize,
-        scale: F::Elem,
+        scale: Elem<F>,
         shift: usize,
         _shifts: &[usize],
     ) -> Result<(), Self::Error> {
@@ -548,17 +772,18 @@ impl<F: FieldKernels> WeakPopovBasis<F> for MatrixRows<'_, F> {
     }
 }
 
+#[cfg_attr(not(feature = "internals"), allow(dead_code))]
 /// Row view updating the transformation witness before the basis rows.
 ///
 /// The witness has the same row count as the basis, so the same
 /// `split_at_mut` pattern borrows disjoint rows with no copied
 /// coefficients.
-struct TrackedRows<'a, F: FieldKernels> {
+struct TrackedRows<'a, F: FieldBuffer> {
     matrix: &'a mut PolynomialMatrix<F>,
     transform: &'a mut PolynomialMatrix<F>,
 }
 
-impl<F: FieldKernels> WeakPopovBasis<F> for TrackedRows<'_, F> {
+impl<F: FieldBuffer> WeakPopovBasis<F> for TrackedRows<'_, F> {
     type Error = MatrixError;
 
     fn row_count(&self) -> usize {
@@ -573,7 +798,7 @@ impl<F: FieldKernels> WeakPopovBasis<F> for TrackedRows<'_, F> {
         self.matrix.entries[row * self.matrix.columns + column].degree()
     }
 
-    fn coefficient(&self, row: usize, column: usize, degree: usize) -> F::Elem {
+    fn coefficient(&self, row: usize, column: usize, degree: usize) -> Elem<F> {
         self.matrix.entries[row * self.matrix.columns + column].coefficient(degree)
     }
 
@@ -581,7 +806,7 @@ impl<F: FieldKernels> WeakPopovBasis<F> for TrackedRows<'_, F> {
         &mut self,
         target: usize,
         pivot: usize,
-        scale: F::Elem,
+        scale: Elem<F>,
         shift: usize,
         _shifts: &[usize],
     ) -> Result<(), Self::Error> {

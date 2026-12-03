@@ -1,18 +1,21 @@
-use fgf::field::Field;
-use fgf::{Gf8B, Mersenne31, gf8b, mersenne31};
-use poly_ring::Polynomial;
+mod fields;
+
+use fgf::Elem;
+use fgf::prime::Mersenne31;
+use fields::Gf8B;
+use poly_ring::poly::Polynomial;
 use polymat::PolynomialMatrix;
 use polymat::internals::leibniz_determinant;
 
-type B = <Gf8B as Field>::Elem;
-type P = <Mersenne31 as Field>::Elem;
+type B = Elem<Gf8B>;
+type P = Elem<Mersenne31>;
 
 fn b(value: u8) -> B {
-    gf8b::Elem::from_raw(value)
+    Elem::<Gf8B>::from_raw(value)
 }
 
 fn p(value: u32) -> P {
-    mersenne31::Elem::from_raw(value)
+    Elem::<Mersenne31>::from_raw(value)
 }
 
 fn poly_b(coefficients: &[B]) -> Polynomial<Gf8B> {
@@ -111,7 +114,16 @@ fn determinant_matches_leibniz_with_signs() {
 
 #[test]
 fn leibniz_oracle_rejects_oversize_input() {
-    assert!(leibniz_determinant(&PolynomialMatrix::<Gf8B>::zeros(7, 7).unwrap()).is_err());
+    use polymat::MatrixError;
+    let error = leibniz_determinant(&PolynomialMatrix::<Gf8B>::zeros(7, 7).unwrap()).unwrap_err();
+    assert_eq!(
+        error,
+        MatrixError::DimensionMismatch {
+            context: "leibniz determinant size",
+            expected: 6,
+            found: 7,
+        }
+    );
 }
 
 extern crate alloc;

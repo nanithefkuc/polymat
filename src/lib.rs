@@ -1,11 +1,22 @@
 //! Polynomial matrices and finitely generated row modules over Fq\[x\].
 //!
 //! The owned [`PolynomialMatrix`] holds explicit m-by-n row-major normalized
-//! polynomial entries with checked construction and destination-first
-//! arithmetic. The public reducer operates on caller-owned polynomial rows
-//! or indexed, slab-backed bases. It preserves the generated row module and
-//! produces shifted weak Popov form without imposing a storage
-//! representation.
+//! polynomial entries with checked construction and staged arithmetic. The
+//! public reducer operates on caller-owned polynomial rows or indexed,
+//! slab-backed bases. It preserves the generated row module and produces
+//! shifted weak Popov form without imposing a storage representation.
+//!
+//! Matrix methods provide kernels, membership witnesses, exact solving,
+//! canonical Popov forms, structured module bases, and normal forms. Field
+//! arithmetic comes from `fgf`; scalar polynomial arithmetic composes
+//! `poly-ring`. Ordinary field matrices belong to `gfm`, while consuming
+//! engines own interpolation geometry and decoding decisions.
+//!
+//! The crate forbids unsafe code. Polynomial operations dispatch through
+//! `fgf`'s SIMD tiers when the `simd` feature is enabled; without default
+//! features it uses `no_std` plus `alloc`, and field arithmetic inherits
+//! the variable-time behavior of `fgf`. Secret material requires a separate
+//! audit.
 
 #![cfg_attr(not(feature = "std"), no_std)]
 #![forbid(unsafe_code)]
@@ -23,6 +34,7 @@ mod matrix;
 mod normal;
 mod popov;
 mod reduction;
+mod slab;
 
 #[cfg(feature = "internals")]
 pub mod internals;

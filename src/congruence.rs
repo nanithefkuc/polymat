@@ -1,7 +1,7 @@
 //! Generic polynomial congruence module bases.
 //!
 //! For `F` in Fq\[x\]^(m by n) and nonzero moduli `M[j]` in Fq\[x\], the
-//! congruence module holds the rows `p` in Fq\[x\]^(1 by m) with
+//! congruence module holds polynomial rows `p` of length `m` with
 //! `(p * F)[j]` divisible by `M[j]` for every column `j`. A unit (nonzero
 //! constant) modulus imposes no constraint; a zero modulus is rejected and
 //! exact kernels have their own API. Moduli need not split into linear
@@ -18,8 +18,8 @@
 
 use alloc::vec::Vec;
 
-use fgf::kernel::FieldKernels;
-use poly_ring::Polynomial;
+use fgf::FieldBuffer;
+use poly_ring::poly::Polynomial;
 
 use crate::matrix::{MatrixError, PolynomialMatrix};
 
@@ -31,7 +31,7 @@ use crate::matrix::{MatrixError, PolynomialMatrix};
 /// the block row count minus its full column rank, and confirms `basis`
 /// rows are the kernel's first-`m` projections reduced to canonical form.
 #[derive(Debug, Clone)]
-pub struct CongruenceCertificate<F: FieldKernels> {
+pub struct CongruenceCertificate<F: FieldBuffer> {
     /// Canonical m-by-m module basis.
     pub basis: PolynomialMatrix<F>,
     /// Complete left kernel of the congruence block.
@@ -40,8 +40,8 @@ pub struct CongruenceCertificate<F: FieldKernels> {
     pub block: PolynomialMatrix<F>,
 }
 
-impl<F: FieldKernels> PolynomialMatrix<F> {
-    /// Returns an m-by-m basis of the congruence module for `F = self`
+impl<F: FieldBuffer> PolynomialMatrix<F> {
+    /// Returns an m-by-m basis of the congruence module for `F = self`.
     ///
     /// Each modulus normalizes to monic form. When every modulus is a
     /// nonzero constant, no constraint is effective and the output is the
@@ -51,9 +51,10 @@ impl<F: FieldKernels> PolynomialMatrix<F> {
     ///
     /// # Errors
     ///
-    /// Returns [`MatrixError::GeometryOverflow`] when `moduli` does not
-    /// hold exactly one entry per column or holds a zero modulus, plus
-    /// kernel, reduction, and polynomial errors.
+    /// Returns [`MatrixError::DimensionMismatch`] when `moduli` does not
+    /// hold exactly one entry per column, [`MatrixError::ZeroModulus`]
+    /// when a modulus is the zero polynomial, plus kernel, reduction, and
+    /// polynomial errors.
     pub fn congruence_basis(
         &self,
         moduli: &[Polynomial<F>],
@@ -74,15 +75,15 @@ impl<F: FieldKernels> PolynomialMatrix<F> {
     ) -> Result<CongruenceCertificate<F>, MatrixError> {
         let (rows, columns) = self.shape();
         if moduli.len() != columns {
-            return Err(MatrixError::GeometryOverflow {
+            return Err(MatrixError::DimensionMismatch {
                 context: "congruence modulus count",
+                expected: columns,
+                found: moduli.len(),
             });
         }
-        for modulus in moduli {
+        for (index, modulus) in moduli.iter().enumerate() {
             if modulus.is_zero() {
-                return Err(MatrixError::GeometryOverflow {
-                    context: "congruence zero modulus",
-                });
+                return Err(MatrixError::ZeroModulus { column: index });
             }
         }
         if shifts.len() != rows {
@@ -94,7 +95,12 @@ impl<F: FieldKernels> PolynomialMatrix<F> {
         if moduli.iter().all(|modulus| modulus.degree() == Some(0)) {
             let basis = PolynomialMatrix::identity(rows)?;
             let block = self.congruence_block(moduli)?;
-            let block_kernel = block.left_kernel_weak_popov(&alloc::vec![0; columns])?;
+            let block_rows = rows
+                .checked_add(columns)
+                .ok_or(MatrixError::GeometryOverflow {
+                    context: "congruence block rows",
+                })?;
+            let block_kernel = block.left_kernel_weak_popov(&alloc::vec![0; block_rows])?;
             return Ok(CongruenceCertificate {
                 basis,
                 block_kernel,
@@ -102,7 +108,12 @@ impl<F: FieldKernels> PolynomialMatrix<F> {
             });
         }
         let block = self.congruence_block(moduli)?;
-        let kernel = block.left_kernel_weak_popov(&alloc::vec![0; columns])?;
+        let block_rows = rows
+            .checked_add(columns)
+            .ok_or(MatrixError::GeometryOverflow {
+                context: "congruence block rows",
+            })?;
+        let kernel = block.left_kernel_weak_popov(&alloc::vec![0; block_rows])?;
         let mut generators = Vec::new();
         for row in 0..kernel.shape().0 {
             for column in 0..rows {

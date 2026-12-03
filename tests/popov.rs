@@ -1,17 +1,20 @@
-use fgf::field::Field;
-use fgf::{Gf8B, Mersenne31, gf8b, mersenne31};
-use poly_ring::Polynomial;
+mod fields;
+
+use fgf::Elem;
+use fgf::prime::Mersenne31;
+use fields::Gf8B;
+use poly_ring::poly::Polynomial;
 use polymat::PolynomialMatrix;
 
-type B = <Gf8B as Field>::Elem;
-type P = <Mersenne31 as Field>::Elem;
+type B = Elem<Gf8B>;
+type P = Elem<Mersenne31>;
 
 fn b(value: u8) -> B {
-    gf8b::Elem::from_raw(value)
+    Elem::<Gf8B>::from_raw(value)
 }
 
 fn p(value: u32) -> P {
-    mersenne31::Elem::from_raw(value)
+    Elem::<Mersenne31>::from_raw(value)
 }
 
 fn poly_b(coefficients: &[B]) -> Polynomial<Gf8B> {
@@ -102,8 +105,7 @@ fn canonical_form_is_monic_and_column_reduced() {
     assert!(basis.is_popov(&[0, 0]));
     // Every pivot is monic.
     for row in 0..2 {
-        let columns = basis.reduced_leading_columns(&[0, 0]);
-        let column = columns[row].unwrap();
+        let (column, _) = basis.pivot_profile(&[0, 0]).unwrap()[row].unwrap();
         assert_eq!(
             basis.entry(row, column).unwrap().leading_coefficient(),
             Some(b(1))
@@ -288,7 +290,7 @@ fn odd_characteristic_canonical_is_monic() {
     basis.reduce_popov(&[0, 0]).unwrap();
     assert!(basis.is_popov(&[0, 0]));
     for row in 0..2 {
-        let column = basis.reduced_leading_columns(&[0, 0])[row].unwrap();
+        let (column, _) = basis.pivot_profile(&[0, 0]).unwrap()[row].unwrap();
         assert_eq!(
             basis.entry(row, column).unwrap().leading_coefficient(),
             Some(p(1))
@@ -403,7 +405,7 @@ fn empty_and_zero_matrices_have_stable_forms() {
     zero.reduce_popov(&[0, 0]).unwrap();
     assert!(zero.is_popov(&[0, 0]));
     assert_eq!(
-        zero.reduced_leading_columns(&[0, 0]),
+        zero.pivot_profile(&[0, 0]).unwrap(),
         alloc::vec![None, None]
     );
 }

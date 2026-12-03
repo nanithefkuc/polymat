@@ -1,9 +1,11 @@
+mod fields;
+
 use std::alloc::{GlobalAlloc, Layout, System};
 use std::hint::black_box;
 use std::sync::atomic::{AtomicUsize, Ordering};
 
-use fgf::field::{Elem, Field};
-use fgf::{Gf8B, gf8b};
+use fgf::Elem;
+use fields::Gf8B;
 use polymat::{ReduceError, WeakPopovRow, WeakPopovScratch, weak_popov_scratch};
 
 struct CountingAllocator;
@@ -24,7 +26,7 @@ unsafe impl GlobalAlloc for CountingAllocator {
 #[global_allocator]
 static GLOBAL: CountingAllocator = CountingAllocator;
 
-type E = <Gf8B as Field>::Elem;
+type E = Elem<Gf8B>;
 
 struct FixedRow {
     columns: Vec<Vec<E>>,
@@ -37,7 +39,7 @@ impl FixedRow {
             .iter()
             .map(|column| {
                 let mut buffer = Vec::with_capacity(capacity);
-                buffer.extend(column.iter().map(|&value| gf8b::Elem::from_raw(value)));
+                buffer.extend(column.iter().map(|&value| Elem::<Gf8B>::from_raw(value)));
                 buffer
             })
             .collect();

@@ -1,12 +1,14 @@
-use fgf::field::Field;
-use fgf::{Gf8B, gf8b};
-use poly_ring::Polynomial;
+mod fields;
+
+use fgf::Elem;
+use fields::Gf8B;
+use poly_ring::poly::Polynomial;
 use polymat::PolynomialMatrix;
 
-type E = <Gf8B as Field>::Elem;
+type E = Elem<Gf8B>;
 
 fn b(value: u8) -> E {
-    gf8b::Elem::from_raw(value)
+    Elem::<Gf8B>::from_raw(value)
 }
 
 fn poly(coefficients: &[E]) -> Polynomial<Gf8B> {
@@ -61,7 +63,7 @@ fn rank_counts_nonzero_reduced_rows() {
 }
 
 #[test]
-fn reduced_leading_columns_mark_zero_rows() {
+fn pivot_profile_marks_zero_rows() {
     let mut basis = matrix(
         2,
         2,
@@ -74,11 +76,11 @@ fn reduced_leading_columns_mark_zero_rows() {
     );
     basis.reduce_weak_popov(&[0, 0]).unwrap();
     assert_eq!(
-        basis.reduced_leading_columns(&[0, 0]),
-        alloc::vec![Some(0), Some(1)]
+        basis.pivot_profile(&[0, 0]).unwrap(),
+        alloc::vec![Some((0, 0)), Some((1, 0))]
     );
     let zero = PolynomialMatrix::<Gf8B>::zeros(1, 2).unwrap();
-    assert_eq!(zero.reduced_leading_columns(&[0, 0]), alloc::vec![None]);
+    assert_eq!(zero.pivot_profile(&[0, 0]).unwrap(), alloc::vec![None]);
 }
 
 #[test]
@@ -122,7 +124,7 @@ fn left_kernel_annihilates_and_covers_rank_nullity() {
     );
     // Zero matrix: kernel is the full identity module.
     let zero = PolynomialMatrix::<Gf8B>::zeros(2, 3).unwrap();
-    let kernel = zero.left_kernel_weak_popov(&[0, 0, 0]).unwrap();
+    let kernel = zero.left_kernel_weak_popov(&[0, 0]).unwrap();
     assert_eq!(kernel.shape(), (2, 2));
 }
 
@@ -175,7 +177,10 @@ fn membership_recovers_witness_and_rejects_nonmembers() {
         first.add_assign(&second).unwrap();
         *entry = first;
     }
-    let witness = basis.membership_weak_popov(&target, &[0, 0]).unwrap();
+    let witness = basis
+        .membership_weak_popov(&target, &[0, 0])
+        .unwrap()
+        .unwrap();
     let mut rebuilt = alloc::vec![Polynomial::zero(), Polynomial::zero()];
     for (row, quotient) in witness.quotients.iter().enumerate() {
         for (column, slot) in rebuilt.iter_mut().enumerate() {
@@ -190,19 +195,23 @@ fn membership_recovers_witness_and_rejects_nonmembers() {
     assert_eq!(rebuilt, target);
     // A target with a leading column no pivot covers is a non-member.
     let lone = alloc::vec![Polynomial::zero(), poly(&[b(1), b(0), b(0), b(0), b(1)])];
-    let reduced_columns = basis.reduced_leading_columns(&[0, 0]);
-    let _ = reduced_columns;
     let single = matrix(1, 2, alloc::vec![poly(&[b(1), b(1)]), Polynomial::zero()]);
     let mut single = single;
     single.reduce_weak_popov(&[0, 0]).unwrap();
-    assert!(single.membership_weak_popov(&lone, &[0, 0]).is_err());
+    assert!(matches!(
+        single.membership_weak_popov(&lone, &[0, 0]),
+        Ok(None)
+    ));
 }
 
 #[test]
 fn scalar_solve_handles_unit_nonunit_and_inconsistent() {
     // x * z = x solves with 1.
     let unit = matrix(1, 1, alloc::vec![poly(&[b(0), b(1)])]);
-    let solution = unit.solve_weak_popov(&[poly(&[b(0), b(1)])], &[0]).unwrap();
+    let solution = unit
+        .solve_weak_popov(&[poly(&[b(0), b(1)])], &[0])
+        .unwrap()
+        .unwrap();
     assert_eq!(solution.particular.len(), 1);
     assert!(
         solution.particular[0]
@@ -212,11 +221,15 @@ fn scalar_solve_handles_unit_nonunit_and_inconsistent() {
             .unwrap()
             .is_zero()
     );
-    // x * z = 1 is inconsistent over Fq[x].
-    assert!(unit.solve_weak_popov(&[poly(&[b(1)])], &[0]).is_err());
+    // x * z = 1 is inconsistent over Fq[x]: an answer, not an error.
+    assert!(matches!(
+        unit.solve_weak_popov(&[poly(&[b(1)])], &[0]),
+        Ok(None)
+    ));
     // Nonunit common factor: [x] * z = [x^2] solves with [x].
     let solution = unit
         .solve_weak_popov(&[poly(&[b(0), b(0), b(1)])], &[0])
+        .unwrap()
         .unwrap();
     let check = solution.particular[0]
         .multiply(&poly(&[b(0), b(1)]))
@@ -232,7 +245,7 @@ fn kernel_combinations_preserve_solutions() {
         alloc::vec![poly(&[b(1), b(1)]), poly(&[b(1), b(0), b(1)])],
     );
     let target = alloc::vec![poly(&[b(1), b(0), b(0), b(0), b(1)])];
-    let solution = basis.solve_weak_popov(&target, &[0, 0]).unwrap();
+    let solution = basis.solve_weak_popov(&target, &[0, 0]).unwrap().unwrap();
     // Verify A * particular == target via the transpose identity.
     let particular_matrix =
         PolynomialMatrix::from_entries(2, 1, solution.particular.clone()).unwrap();
@@ -294,19 +307,22 @@ fn identity_membership_and_solve_cover_zero_entries() {
     let mut reduced = basis.clone();
     reduced.reduce_weak_popov(&[0, 0]).unwrap();
     let target = alloc::vec![poly(&[b(1)]), Polynomial::zero()];
-    let witness = reduced.membership_weak_popov(&target, &[0, 0]).unwrap();
+    let witness = reduced
+        .membership_weak_popov(&target, &[0, 0])
+        .unwrap()
+        .unwrap();
     assert_eq!(witness.quotients.len(), 2);
-    let solution = basis.solve_weak_popov(&target, &[0, 0]).unwrap();
+    let solution = basis.solve_weak_popov(&target, &[0, 0]).unwrap().unwrap();
     assert_eq!(solution.particular, target);
 }
 
 #[test]
 fn odd_characteristic_membership_uses_signed_cancellation() {
-    use fgf::{Mersenne31, mersenne31};
-    fn q(value: u32) -> <Mersenne31 as Field>::Elem {
-        mersenne31::Elem::from_raw(value)
+    use fgf::prime::Mersenne31;
+    fn q(value: u32) -> Elem<Mersenne31> {
+        Elem::<Mersenne31>::from_raw(value)
     }
-    fn qpoly(coefficients: &[<Mersenne31 as Field>::Elem]) -> Polynomial<Mersenne31> {
+    fn qpoly(coefficients: &[Elem<Mersenne31>]) -> Polynomial<Mersenne31> {
         Polynomial::from_coefficients(coefficients).unwrap()
     }
     // Basis [[2+x, 0],[0, 1]] is reduced; target [(3+x)(2+x), 5] needs
@@ -329,7 +345,10 @@ fn odd_characteristic_membership_uses_signed_cancellation() {
         factor.multiply(&qpoly(&[q(2), q(1)])).unwrap(),
         qpoly(&[q(5)]),
     ];
-    let witness = basis.membership_weak_popov(&target, &[0, 0]).unwrap();
+    let witness = basis
+        .membership_weak_popov(&target, &[0, 0])
+        .unwrap()
+        .unwrap();
     let mut rebuilt = alloc::vec![Polynomial::zero(), Polynomial::zero()];
     for (row, quotient) in witness.quotients.iter().enumerate() {
         for (column, slot) in rebuilt.iter_mut().enumerate() {
@@ -342,6 +361,257 @@ fn odd_characteristic_membership_uses_signed_cancellation() {
         }
     }
     assert_eq!(rebuilt, target);
+}
+
+#[test]
+fn unreduced_membership_maps_witness_to_original_order() {
+    // Row 1 is (1+x) times row 0, plus an independent second generator:
+    // the reduced basis drops a row, so the witness must map back through
+    // the tracked transform to the original three rows.
+    let one_plus_x = poly(&[b(1), b(1)]);
+    let row0 = alloc::vec![poly(&[b(1), b(1)]), poly(&[b(1)])];
+    let row1 = alloc::vec![
+        row0[0].multiply(&one_plus_x).unwrap(),
+        row0[1].multiply(&one_plus_x).unwrap(),
+    ];
+    let basis = matrix(
+        3,
+        2,
+        alloc::vec![
+            row0[0].clone(),
+            row0[1].clone(),
+            row1[0].clone(),
+            row1[1].clone(),
+            Polynomial::zero(),
+            poly(&[b(1)]),
+        ],
+    );
+    let target = alloc::vec![
+        row0[0].multiply(&one_plus_x).unwrap(),
+        row0[1].multiply(&one_plus_x).unwrap(),
+    ];
+    let witness = basis
+        .membership_weak_popov(&target, &[0, 0])
+        .unwrap()
+        .unwrap();
+    assert_eq!(witness.quotients.len(), 3);
+    let mut rebuilt = alloc::vec![Polynomial::zero(), Polynomial::zero()];
+    for (row, quotient) in witness.quotients.iter().enumerate() {
+        for (column, slot) in rebuilt.iter_mut().enumerate() {
+            let term = basis
+                .entry(row, column)
+                .unwrap()
+                .multiply(quotient)
+                .unwrap();
+            slot.add_assign(&term).unwrap();
+        }
+    }
+    assert_eq!(rebuilt, target);
+    // The reduced-input fast path agrees on already-reduced input.
+    let mut reduced = basis.clone();
+    reduced.reduce_weak_popov(&[0, 0]).unwrap();
+    let reduced_witness = reduced
+        .membership_reduced_weak_popov(&target, &[0, 0])
+        .unwrap()
+        .unwrap();
+    let mut reduced_rebuilt = alloc::vec![Polynomial::zero(), Polynomial::zero()];
+    for (row, quotient) in reduced_witness.quotients.iter().enumerate() {
+        for (column, slot) in reduced_rebuilt.iter_mut().enumerate() {
+            let term = reduced
+                .entry(row, column)
+                .unwrap()
+                .multiply(quotient)
+                .unwrap();
+            slot.add_assign(&term).unwrap();
+        }
+    }
+    assert_eq!(reduced_rebuilt, target);
+}
+
+#[test]
+fn unreduced_input_reports_not_weak_popov() {
+    use polymat::MatrixError;
+    // Both rows lead in column 0, so the input is not weak Popov.
+    let unreduced = matrix(
+        2,
+        2,
+        alloc::vec![
+            poly(&[b(0), b(1)]),
+            Polynomial::zero(),
+            poly(&[b(0), b(0), b(1)]),
+            poly(&[b(1)]),
+        ],
+    );
+    assert!(!unreduced.is_weak_popov(&[0, 0]));
+    let error = unreduced
+        .membership_reduced_weak_popov(&[poly(&[b(1)]), Polynomial::zero()], &[0, 0])
+        .unwrap_err();
+    assert_eq!(error, MatrixError::NotWeakPopov);
+    // The shift count is checked before the form and the target length.
+    let error = unreduced
+        .membership_reduced_weak_popov(&[poly(&[b(1)]), Polynomial::zero()], &[0])
+        .unwrap_err();
+    assert_eq!(
+        error,
+        MatrixError::ShiftCount {
+            columns: 2,
+            shifts: 1,
+        }
+    );
+}
+
+#[test]
+fn nonmembership_is_ok_none_and_geometry_is_typed() {
+    use polymat::MatrixError;
+    // Well-shaped but inconsistent: x*z = 1 has no polynomial solution.
+    let unit = matrix(1, 1, alloc::vec![poly(&[b(0), b(1)])]);
+    assert!(matches!(
+        unit.solve_weak_popov(&[poly(&[b(1)])], &[0]),
+        Ok(None)
+    ));
+    let mut reduced = unit.clone();
+    reduced.reduce_weak_popov(&[0]).unwrap();
+    assert!(matches!(
+        reduced.membership_reduced_weak_popov(&[poly(&[b(1)])], &[0]),
+        Ok(None)
+    ));
+    assert!(matches!(
+        unit.membership_weak_popov(&[poly(&[b(1)])], &[0]),
+        Ok(None)
+    ));
+    // Wrong target lengths stay errors and report both counts.
+    let error = reduced
+        .membership_reduced_weak_popov(&[poly(&[b(1)]), poly(&[b(1)])], &[0])
+        .unwrap_err();
+    assert_eq!(
+        error,
+        MatrixError::DimensionMismatch {
+            context: "membership target length",
+            expected: 1,
+            found: 2,
+        }
+    );
+    let error = unit
+        .solve_weak_popov(&[poly(&[b(1)]), poly(&[b(1)])], &[0])
+        .unwrap_err();
+    assert_eq!(
+        error,
+        MatrixError::DimensionMismatch {
+            context: "solve target length",
+            expected: 1,
+            found: 2,
+        }
+    );
+}
+
+#[test]
+fn shifted_degrees_and_pivots_are_checked() {
+    use polymat::MatrixError;
+    let mut basis = matrix(
+        2,
+        2,
+        alloc::vec![
+            poly(&[b(1), b(1)]),
+            Polynomial::zero(),
+            Polynomial::zero(),
+            poly(&[b(1)]),
+        ],
+    );
+    basis.reduce_weak_popov(&[0, 0]).unwrap();
+    assert_eq!(
+        basis.shifted_row_degrees(&[1, 2]).unwrap(),
+        alloc::vec![Some(2), Some(2)]
+    );
+    assert_eq!(
+        basis.pivot_profile(&[1, 2]).unwrap(),
+        alloc::vec![Some((0, 2)), Some((1, 2))]
+    );
+    assert_eq!(
+        PolynomialMatrix::<Gf8B>::zeros(1, 2)
+            .unwrap()
+            .shifted_row_degrees(&[0, 0])
+            .unwrap(),
+        alloc::vec![None]
+    );
+    assert_eq!(
+        PolynomialMatrix::<Gf8B>::zeros(1, 2)
+            .unwrap()
+            .pivot_profile(&[0, 0])
+            .unwrap(),
+        alloc::vec![None]
+    );
+    let error = basis.shifted_row_degrees(&[0]).unwrap_err();
+    assert_eq!(
+        error,
+        MatrixError::ShiftCount {
+            columns: 2,
+            shifts: 1
+        }
+    );
+    let error = basis.pivot_profile(&[0]).unwrap_err();
+    assert_eq!(
+        error,
+        MatrixError::ShiftCount {
+            columns: 2,
+            shifts: 1
+        }
+    );
+    let error = basis
+        .shifted_row_degrees(&[usize::MAX, usize::MAX])
+        .unwrap_err();
+    assert_eq!(
+        error,
+        MatrixError::Reduction(polymat::ReduceError::DegreeOverflow {
+            degree: 1,
+            shift: usize::MAX,
+        })
+    );
+    let error = basis.pivot_profile(&[usize::MAX, usize::MAX]).unwrap_err();
+    assert!(matches!(
+        error,
+        MatrixError::Reduction(polymat::ReduceError::DegreeOverflow { .. })
+    ));
+}
+
+#[test]
+fn kernel_shifts_index_kernel_coordinates() {
+    // Left kernel takes one shift per input row: the wrong count fails.
+    let basis = matrix(
+        2,
+        2,
+        alloc::vec![
+            poly(&[b(1), b(1)]),
+            poly(&[b(1)]),
+            poly(&[b(1), b(0), b(1)]),
+            poly(&[b(1), b(1)]),
+        ],
+    );
+    assert!(basis.left_kernel_weak_popov(&[0, 0, 0]).is_err());
+    let kernel = basis.left_kernel_weak_popov(&[5, 7]).unwrap();
+    assert_eq!(kernel.shape(), (1, 2));
+    let product = mul_matrix(&kernel, &basis);
+    assert!(product.entry(0, 0).unwrap().is_zero());
+    assert!(product.entry(0, 1).unwrap().is_zero());
+    // Right kernel takes one shift per input column.
+    let wide = matrix(
+        2,
+        3,
+        alloc::vec![
+            poly(&[b(1)]),
+            poly(&[b(1), b(1)]),
+            poly(&[b(2)]),
+            poly(&[b(2)]),
+            poly(&[b(2), b(2)]),
+            poly(&[b(4)]),
+        ],
+    );
+    assert!(wide.right_kernel_weak_popov(&[0, 0]).is_err());
+    let kernel = wide.right_kernel_weak_popov(&[0, 0, 0]).unwrap();
+    assert_eq!(kernel.shape().1, 3);
+    let product = mul_matrix(&wide, &kernel.transposed().unwrap());
+    for row in 0..2 {
+        assert!(product.entry(row, 0).unwrap().is_zero());
+    }
 }
 
 extern crate alloc;

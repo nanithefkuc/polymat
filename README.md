@@ -15,9 +15,9 @@ The minimum supported Rust version is 1.93, edition 2024:
 
 ```toml
 [dependencies]
-polymat = "=1.0.0"
-fgf = "=4.2.1"
-poly-ring = "=2.1.0"
+polymat = "=1.0.1"
+fgf = "=4.3.0"
+poly-ring = "=2.1.1"
 ```
 
 Setting `default-features = false` on every dependency selects the `no_std`
@@ -25,9 +25,9 @@ plus `alloc` surface:
 
 ```toml
 [dependencies]
-polymat = { version = "=1.0.0", default-features = false }
-fgf = { version = "=4.2.1", default-features = false }
-poly-ring = { version = "=2.1.0", default-features = false }
+polymat = { version = "=1.0.1", default-features = false }
+fgf = { version = "=4.3.0", default-features = false }
+poly-ring = { version = "=2.1.1", default-features = false }
 ```
 
 ## Quick start

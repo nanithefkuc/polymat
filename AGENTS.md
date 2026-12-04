@@ -73,7 +73,7 @@ in `crate.just`.
 
 ## Dependencies and features
 
-The package is 1.0.0, published on crates.io. `fgf = "=4.2.1"` and `poly-ring = "=2.1.0"` are
+The package is 1.0.1, published on crates.io. `fgf = "=4.3.0"` and `poly-ring = "=2.1.1"` are
 registry-pinned. `poly-ring` pins the matching field-matrix and optional
 transform releases. Dependency pins remain honest independently of local
 dependency overrides.

@@ -1,6 +1,6 @@
 [package]
 name = "polymat"
-version = "1.0.0"
+version = "1.0.1"
 edition = "2024"
 rust-version = "1.93"
 license = "MIT"
@@ -32,8 +32,8 @@ simd = ["std", "fgf/simd"]
 internals = []
 
 [dependencies]
-fgf = { version = "=4.2.1", default-features = false }
-poly-ring = { version = "=2.1.0", default-features = false }
+fgf = { version = "=4.3.0", default-features = false }
+poly-ring = { version = "=2.1.1", default-features = false }
 
 [package.metadata.docs.rs]
 all-features = true

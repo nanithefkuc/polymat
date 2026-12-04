@@ -6,6 +6,12 @@ records holding decisions and migration notes.
 
 ## [Unreleased]
 
+## [1.0.1] - 2026-12-04
+
+### Changed
+
+- Depend on `fgf` 4.3.0 and `poly-ring` 2.1.1.
+
 ## [1.0.0] - 2026-12-03
 
 ### Added

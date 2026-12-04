@@ -10,7 +10,7 @@ revision and published dependency pins. Units are in the headers.
 
 | Setting | Value |
 | --- | --- |
-| Crate | `polymat` `main` at `21a398c`, same source on both hosts |
+| Crate | `polymat` `perf/det-and-kernel` (built on `v1.0.0`, same source on both hosts) |
 | Dependencies | `fgf` `=4.2.1`; `poly-ring` `=2.1.0`; `gfm` `=2.1.1`; Criterion `=0.8.2` |
 | Build | `--all-features`, no custom `RUSTFLAGS`; `poly-ring` runs without `fft` |
 | Execution | `taskset` process affinity on each host's isolated CPU |
@@ -89,19 +89,22 @@ LGPL-licensed and participates only in this dev-only comparison; it is never
 vendored into the crate or its build and is not a runtime dependency.
 
 Each harness invocation opens with the control row (same `polymat` body in
-both arms) and validates every arm before timing. Layout conversion and
+both arms) and validates every arm before timing. For `nullspace` 2x3,
+`polymat` returns a primitive shifted weak Popov Fq[x]-module basis while
+FLINT returns an Fq(x) nullspace basis, so validation checks annihilation,
+rank-nullity, and one-dimensional span agreement. Layout conversion and
 fixture construction stay outside timing; allocations performed by the public
 operation remain inside it. Cells are `Willow Cove/Golden Cove`
 median-of-five-round medians in microseconds:
 
 | Comparison | Field | `polymat` (µs) | FLINT (µs) |
 | --- | --- | ---: | ---: |
-| Control, same body both arms | `Mersenne31` | 0.133/0.079 | 0.139/0.085 |
-| `mul` 3x4x3 | `Mersenne31` | 10.06/4.62 | 11.60/5.07 |
-| `det` 4x4 | `Mersenne31` | 14.19/7.25 | 8.82/4.05 |
-| `rank` 4x6 | `Mersenne31` | 1.86/1.02 | 21.78/10.39 |
-| `nullspace` 2x3 | `Mersenne31` | 13.38/7.10 | 2.27/1.06 |
-| `evaluate` 3x4 | `Mersenne31` | 0.739/0.332 | 0.920/0.452 |
+| Control, same body both arms | `Mersenne31` | 0.134/0.080 | 0.139/0.082 |
+| `mul` 3x4x3 | `Mersenne31` | 10.01/4.75 | 11.58/5.08 |
+| `det` 4x4 | `Mersenne31` | 3.13/1.49 | 8.77/4.02 |
+| `rank` 4x6 | `Mersenne31` | 1.87/1.02 | 21.79/10.36 |
+| `nullspace` 2x3 | `Mersenne31` | 4.62/2.44 | 2.27/1.06 |
+| `evaluate` 3x4 | `Mersenne31` | 0.707/0.331 | 0.920/0.451 |
 
 ## Reproduction
 

@@ -64,11 +64,6 @@ impl Stream {
         self.0
     }
 
-    fn elem(&mut self) -> Elem {
-        let value = (self.next() % MODULUS) as u32;
-        F::decode(&value.to_le_bytes())
-    }
-
     fn raw(&mut self) -> u64 {
         self.next() % MODULUS
     }
@@ -182,6 +177,15 @@ fn raw_coefficients(poly: &Polynomial<F>) -> Vec<u64> {
             u64::from_le_bytes([bytes[0], bytes[1], bytes[2], bytes[3], 0, 0, 0, 0]) % MODULUS
         })
         .collect()
+}
+
+/// Builds a dense polynomial from raw coefficients, low to high.
+fn raw_polynomial(coefficients: &[u64]) -> Polynomial<F> {
+    let elements: Vec<Elem> = coefficients
+        .iter()
+        .map(|&value| F::decode(&(value as u32).to_le_bytes()))
+        .collect();
+    Polynomial::from_coefficients(&elements).expect("fixture coefficients")
 }
 
 /// Trims trailing zeros for comparison against FLINT's normalized polys.
@@ -352,9 +356,51 @@ fn main() {
         },
     );
 
-    // Nullspace of a 2x3.
+    // Nullspace of a 2x3. FLINT returns an Fq(x) nullspace basis while
+    // `polymat` returns a primitive shifted weak Popov Fq[x]-module basis,
+    // so a one-dimensional kernel agrees up to a nonzero rational factor.
     let flat = dense(2, 3, 4, 0x3133);
     let mut flint_flat = to_flint(&flat);
+    let kernel = flat
+        .matrix
+        .right_kernel_weak_popov(&[0, 0, 0])
+        .expect("kernel");
+    assert_eq!(kernel.shape(), (1, 3), "rank-nullity: nullity is one");
+    let kernel_row = kernel.row(0).expect("kernel row");
+    assert!(
+        kernel_row.iter().any(|entry| !entry.is_zero()),
+        "kernel vector is nonzero"
+    );
+    let mut product = PolynomialMatrix::zeros(2, 1).expect("output shape");
+    flat.matrix
+        .mul_into(
+            &kernel.transposed().expect("kernel transpose"),
+            &mut product,
+        )
+        .expect("multiply");
+    assert!(
+        (0..2).all(|row| product.entry(row, 0).is_some_and(Polynomial::is_zero)),
+        "kernel is annihilated"
+    );
+    let mut flint_nullspace = FlintMat::new(3, 2);
+    let nullity = unsafe {
+        flint3_sys::nmod_poly_mat_nullspace(&mut flint_nullspace.raw, &mut flint_flat.raw)
+    };
+    assert_eq!(nullity, 1, "FLINT nullity is one");
+    let flint_kernel: Vec<Polynomial<F>> = (0..3)
+        .map(|row| raw_polynomial(&flint_nullspace.get(row as i64, 0)))
+        .collect();
+    assert!(
+        flint_kernel.iter().any(|entry| !entry.is_zero()),
+        "FLINT kernel vector is nonzero"
+    );
+    for i in 0..3 {
+        for j in i + 1..3 {
+            let left = kernel_row[i].multiply(&flint_kernel[j]).expect("multiply");
+            let right = kernel_row[j].multiply(&flint_kernel[i]).expect("multiply");
+            assert_eq!(left, right, "one-dimensional kernel spans agree");
+        }
+    }
     compare(
         "nullspace/2x3",
         || {

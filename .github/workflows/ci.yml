@@ -2,7 +2,7 @@ name: CI
 
 on:
   push:
-    branches: [main]
+    branches: [main, v1]
   pull_request:
 
 env:
@@ -22,12 +22,12 @@ jobs:
         with:
           tool: just
       - uses: Swatinem/rust-cache@v2
-      - run: just lint
-      - run: just deps
-      - run: just doc
-      - run: just features
+      - run: just validate lint
+      - run: just validate deps
+      - run: just validate doc
+      - run: just validate features
       - run: cargo test --doc --all-features
-      - run: just unsafe-check
+      - run: just validate miri
 
   coverage-shard:
     name: coverage shard ${{ matrix.shard }}
@@ -68,7 +68,7 @@ jobs:
         run: >
           SIMD_BACKEND=${{ matrix.shard }} POLYMAT_REQUIRE_TIER=${{ matrix.shard }}
           just test --locked --test tiers -- --nocapture
-      - run: just cover-shard ${{ matrix.shard }}
+      - run: just _cover-shard ${{ matrix.shard }}
       - uses: actions/upload-artifact@v4
         with:
           name: coverage-${{ matrix.shard }}
@@ -95,7 +95,7 @@ jobs:
       - uses: actions/download-artifact@v4
         with:
           pattern: coverage-*
-      - run: just cover-merge
+      - run: just _cover-merge
 
   cross:
     strategy:
@@ -111,11 +111,15 @@ jobs:
       - run: cargo build --target ${{ matrix.target }} --no-default-features
 
   msrv:
+    name: msrv 1.93
     runs-on: ubuntu-latest
     steps:
       - uses: actions/checkout@v4
-      - uses: dtolnay/rust-toolchain@1.93.0
+      - uses: dtolnay/rust-toolchain@master
+        with:
+          toolchain: "1.93"
       - uses: taiki-e/install-action@v2
         with:
           tool: just
-      - run: just msrv
+      - uses: Swatinem/rust-cache@v2
+      - run: just validate msrv

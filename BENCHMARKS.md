@@ -109,14 +109,14 @@ Run the pinned FLINT comparison from the crate root with `ETALE_CORE`
 set to the host's isolated CPU:
 
 ```sh
-ETALE_CORE=<cpu> just bench flint-comp
+just bench flint-comp
 ```
 
 The build requires system FLINT discoverable through pkg-config and fails
 loudly when it is absent. The self suite runs through `basis`:
 
 ```sh
-ETALE_CORE=<cpu> just bench compare basis
+just bench compare basis
 ```
 
 Every reproduction record includes the source revision, resolved dependencies,

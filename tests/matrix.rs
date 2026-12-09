@@ -1,36 +1,38 @@
 mod fields;
 
-use fgf::Elem;
 use fgf::prime::Mersenne31;
 use fields::Gf8B;
 use poly_ring::poly::Polynomial;
 use polymat::{MatrixError, PolynomialMatrix, ShiftPreparation};
 
-type B = Elem<Gf8B>;
-type P = Elem<Mersenne31>;
-
-fn b(value: u8) -> B {
-    Elem::<Gf8B>::from_raw(value)
+fn p(value: u32) -> fgf::Elem<Mersenne31> {
+    fgf::Elem::<Mersenne31>::from_raw(value)
 }
 
-fn p(value: u32) -> P {
-    Elem::<Mersenne31>::from_raw(value)
+/// Builds one polynomial from raw field words, low-to-high degree; an
+/// empty list is the zero polynomial.
+macro_rules! poly {
+    ($field:ty [$($coefficients:expr)*]) => {{
+        let coefficients: Vec<fgf::Elem<$field>> =
+            vec![$(fgf::Elem::<$field>::from_raw($coefficients)),*];
+        if coefficients.is_empty() {
+            poly_ring::poly::Polynomial::zero()
+        } else {
+            poly_ring::poly::Polynomial::from_coefficients(&coefficients).unwrap()
+        }
+    }};
 }
 
-fn poly_b(coefficients: &[B]) -> Polynomial<Gf8B> {
-    Polynomial::from_coefficients(coefficients).unwrap()
-}
-
-fn poly_p(coefficients: &[P]) -> Polynomial<Mersenne31> {
-    Polynomial::from_coefficients(coefficients).unwrap()
-}
-
-fn matrix<F: fgf::FieldBuffer>(
-    rows: usize,
-    columns: usize,
-    flat: Vec<Polynomial<F>>,
-) -> PolynomialMatrix<F> {
-    PolynomialMatrix::from_entries(rows, columns, flat).unwrap()
+/// Builds a polynomial matrix from row-major raw field words.
+macro_rules! mat {
+    ($field:ty, $rows:expr, $columns:expr, $([$($coefficients:expr)*]),* $(,)?) => {
+        polymat::PolynomialMatrix::from_entries(
+            $rows,
+            $columns,
+            vec![$(poly!($field [$($coefficients)*])),*],
+        )
+        .unwrap()
+    };
 }
 
 #[test]
@@ -46,7 +48,7 @@ fn construction_preserves_empty_shapes() {
 
 #[test]
 fn construction_rejects_entry_count_mismatch() {
-    let entries = alloc::vec![Polynomial::<Gf8B>::zero()];
+    let entries = vec![Polynomial::<Gf8B>::zero()];
     let error = PolynomialMatrix::from_entries(2, 2, entries).unwrap_err();
     assert_eq!(
         error,
@@ -56,7 +58,7 @@ fn construction_rejects_entry_count_mismatch() {
             found: 1,
         }
     );
-    let error = PolynomialMatrix::<Gf8B>::from_entries(usize::MAX, 2, alloc::vec![]).unwrap_err();
+    let error = PolynomialMatrix::<Gf8B>::from_entries(usize::MAX, 2, vec![]).unwrap_err();
     assert_eq!(
         error,
         MatrixError::GeometryOverflow {
@@ -67,18 +69,7 @@ fn construction_rejects_entry_count_mismatch() {
 
 #[test]
 fn transpose_exchanges_rows_and_columns() {
-    let left = matrix(
-        2,
-        3,
-        alloc::vec![
-            poly_b(&[b(1)]),
-            poly_b(&[b(2), b(3)]),
-            poly_b(&[b(4)]),
-            poly_b(&[b(5), b(0), b(6)]),
-            Polynomial::zero(),
-            poly_b(&[b(7)]),
-        ],
-    );
+    let left = mat!(Gf8B, 2, 3, [1], [2 3], [4], [5 0 6], [], [7]);
     let transposed = left.transposed().unwrap();
     assert_eq!(transposed.shape(), (3, 2));
     assert_eq!(transposed.entry(0, 0).unwrap(), left.entry(0, 0).unwrap());
@@ -89,26 +80,8 @@ fn transpose_exchanges_rows_and_columns() {
 
 #[test]
 fn add_and_subtract_are_inverse() {
-    let left = matrix(
-        2,
-        2,
-        alloc::vec![
-            poly_b(&[b(1), b(2)]),
-            poly_b(&[b(3)]),
-            Polynomial::zero(),
-            poly_b(&[b(4), b(5), b(6)]),
-        ],
-    );
-    let right = matrix(
-        2,
-        2,
-        alloc::vec![
-            poly_b(&[b(7)]),
-            poly_b(&[b(1), b(1)]),
-            poly_b(&[b(2), b(2)]),
-            poly_b(&[b(3)]),
-        ],
-    );
+    let left = mat!(Gf8B, 2, 2, [1 2], [3], [], [4 5 6]);
+    let right = mat!(Gf8B, 2, 2, [7], [1 1], [2 2], [3]);
     let mut sum = PolynomialMatrix::zeros(9, 9).unwrap();
     left.add_into(&right, &mut sum).unwrap();
     assert_eq!(sum.shape(), (2, 2));
@@ -122,7 +95,7 @@ fn add_rejects_mismatched_shapes_without_mutation() {
     use MatrixError::{DimensionMismatch, GeometryOverflow};
     let left = PolynomialMatrix::<Gf8B>::zeros(2, 2).unwrap();
     let right = PolynomialMatrix::<Gf8B>::zeros(2, 3).unwrap();
-    let mut out = matrix(1, 1, alloc::vec![poly_b(&[b(9), b(9)])]);
+    let mut out = mat!(Gf8B, 1, 1, [9 9]);
     let before = out.clone();
     // The first differing dimension is the column count.
     let error = left.add_into(&right, &mut out).unwrap_err();
@@ -160,28 +133,8 @@ fn add_rejects_mismatched_shapes_without_mutation() {
 #[test]
 fn non_square_product_matches_independent_oracle() {
     // A = [[1+x, x^2],[2, 1]], B = [[1, x, 0],[3x, 1+x^2, 5]] over GF(8)[x].
-    let left = matrix(
-        2,
-        2,
-        alloc::vec![
-            poly_b(&[b(1), b(1)]),
-            poly_b(&[b(0), b(0), b(1)]),
-            poly_b(&[b(2)]),
-            poly_b(&[b(1)]),
-        ],
-    );
-    let right = matrix(
-        2,
-        3,
-        alloc::vec![
-            poly_b(&[b(1)]),
-            poly_b(&[b(0), b(1)]),
-            Polynomial::zero(),
-            poly_b(&[b(0), b(3)]),
-            poly_b(&[b(1), b(0), b(1)]),
-            poly_b(&[b(5)]),
-        ],
-    );
+    let left = mat!(Gf8B, 2, 2, [1 1], [0 0 1], [2], [1]);
+    let right = mat!(Gf8B, 2, 3, [1], [0 1], [], [0 3], [1 0 1], [5]);
     let mut product = PolynomialMatrix::zeros(0, 0).unwrap();
     left.mul_into(&right, &mut product).unwrap();
     assert_eq!(product.shape(), (2, 3));
@@ -204,12 +157,8 @@ fn non_square_product_matches_independent_oracle() {
 
 #[test]
 fn truncated_product_and_order_zero_agree() {
-    let left = matrix(
-        1,
-        2,
-        alloc::vec![poly_b(&[b(1), b(2), b(3)]), poly_b(&[b(4), b(5)])],
-    );
-    let right = matrix(2, 1, alloc::vec![poly_b(&[b(6), b(7)]), poly_b(&[b(1)])]);
+    let left = mat!(Gf8B, 1, 2, [1 2 3], [4 5]);
+    let right = mat!(Gf8B, 2, 1, [6 7], [1]);
     let mut full = PolynomialMatrix::zeros(0, 0).unwrap();
     left.mul_truncated_into(&right, usize::MAX, &mut full)
         .unwrap();
@@ -240,17 +189,8 @@ fn inner_dimension_zero_yields_zero_product() {
 #[test]
 fn degree_zero_matrices_agree_with_field_arithmetic() {
     // Constants over Mersenne31: [[2,3],[5,7]] * [[11],[13]] = [[2*11+3*13],[5*11+7*13]].
-    let left = matrix(
-        2,
-        2,
-        alloc::vec![
-            poly_p(&[p(2)]),
-            poly_p(&[p(3)]),
-            poly_p(&[p(5)]),
-            poly_p(&[p(7)])
-        ],
-    );
-    let right = matrix(2, 1, alloc::vec![poly_p(&[p(11)]), poly_p(&[p(13)])]);
+    let left = mat!(Mersenne31, 2, 2, [2], [3], [5], [7]);
+    let right = mat!(Mersenne31, 2, 1, [11], [13]);
     let mut product = PolynomialMatrix::zeros(0, 0).unwrap();
     left.mul_into(&right, &mut product).unwrap();
     let top = p(2).mul(p(11)).add(p(3).mul(p(13)));
@@ -261,16 +201,7 @@ fn degree_zero_matrices_agree_with_field_arithmetic() {
 
 #[test]
 fn evaluation_returns_row_major_field_elements() {
-    let left = matrix(
-        2,
-        2,
-        alloc::vec![
-            poly_p(&[p(1), p(2)]),
-            poly_p(&[p(3)]),
-            Polynomial::zero(),
-            poly_p(&[p(4), p(0), p(5)]),
-        ],
-    );
+    let left = mat!(Mersenne31, 2, 2, [1 2], [3], [], [4 0 5]);
     let values = left.evaluate_to_vec(p(6)).unwrap();
     assert_eq!(values.len(), 4);
     assert_eq!(values[0], left.entry(0, 0).unwrap().evaluate(p(6)));
@@ -279,16 +210,7 @@ fn evaluation_returns_row_major_field_elements() {
 
 #[test]
 fn owned_reduction_gives_distinct_leading_columns() {
-    let basis = matrix(
-        2,
-        2,
-        alloc::vec![
-            poly_b(&[b(1), b(1)]),
-            poly_b(&[b(1)]),
-            poly_b(&[b(1), b(0), b(1)]),
-            poly_b(&[b(1), b(1)]),
-        ],
-    );
+    let basis = mat!(Gf8B, 2, 2, [1 1], [1], [1 0 1], [1 1]);
     let mut reduced = basis;
     reduced.reduce_weak_popov(&[0, 0]).unwrap();
     let mut columns = [false; 2];
@@ -311,18 +233,18 @@ fn owned_reduction_gives_distinct_leading_columns() {
 #[test]
 fn signed_shifts_match_equivalent_nonnegative_shifts() {
     let entries = || {
-        alloc::vec![
-            poly_b(&[b(1), b(1)]),
-            poly_b(&[b(1)]),
-            poly_b(&[b(1), b(0), b(1)]),
-            poly_b(&[b(1), b(1)]),
+        vec![
+            poly!(Gf8B [1 1]),
+            poly!(Gf8B[1]),
+            poly!(Gf8B [1 0 1]),
+            poly!(Gf8B [1 1]),
         ]
     };
-    let mut signed = matrix(2, 2, entries());
+    let mut signed = PolynomialMatrix::from_entries(2, 2, entries()).unwrap();
     let preparation = signed.reduce_weak_popov_signed(&[-1, 1]).unwrap();
-    assert_eq!(preparation.shifts, alloc::vec![0, 2]);
+    assert_eq!(preparation.shifts, vec![0, 2]);
     assert_eq!(preparation.offset, -1);
-    let mut plain = matrix(2, 2, entries());
+    let mut plain = PolynomialMatrix::from_entries(2, 2, entries()).unwrap();
     plain.reduce_weak_popov(&[0, 2]).unwrap();
     assert_eq!(signed, plain);
 }
@@ -333,22 +255,22 @@ fn extreme_signed_spans_are_checked() {
     assert_eq!(extreme.offset, i64::MIN);
     assert_eq!(
         extreme.shifts,
-        alloc::vec![0, usize::try_from(i64::MAX).unwrap() + 1]
+        vec![0, usize::try_from(i64::MAX).unwrap() + 1]
     );
     let full = ShiftPreparation::from_signed(&[i64::MIN, i64::MAX]).unwrap();
     assert_eq!(full.offset, i64::MIN);
-    assert_eq!(full.shifts, alloc::vec![0, usize::MAX]);
+    assert_eq!(full.shifts, vec![0, usize::MAX]);
     let preparation = ShiftPreparation::from_signed(&[3, 5]).unwrap();
-    assert_eq!(preparation.shifts, alloc::vec![0, 2]);
+    assert_eq!(preparation.shifts, vec![0, 2]);
     assert_eq!(preparation.offset, 3);
 }
 
 #[test]
 fn construction_normalizes_denormalized_entries() {
-    let mut denormalized = poly_b(&[b(1), b(2)]);
+    let mut denormalized = poly!(Gf8B [1 2]);
     denormalized.resize_coefficients(4).unwrap();
     assert_eq!(denormalized.degree(), Some(3));
-    let owned = matrix(1, 1, alloc::vec![denormalized]);
+    let owned = PolynomialMatrix::from_entries(1, 1, vec![denormalized]).unwrap();
     assert_eq!(owned.entry(0, 0).unwrap().degree(), Some(1));
 }
 
@@ -364,7 +286,7 @@ fn owned_reduction_rejects_wide_shifts() {
         }
     );
     let preparation = ShiftPreparation::from_signed(&[]).unwrap();
-    assert_eq!(preparation.shifts, alloc::vec![]);
+    assert_eq!(preparation.shifts, vec![]);
     assert_eq!(preparation.offset, 0);
 }
 
@@ -375,9 +297,9 @@ fn identity_entry_accessors_and_error_display_hold() {
     assert!(identity.entry(0, 0).unwrap().is_one());
     assert!(identity.entry(0, 1).unwrap().is_zero());
     assert!(identity.entry(2, 0).is_none());
-    identity.set_entry(0, 1, poly_b(&[b(3), b(4)])).unwrap();
+    identity.set_entry(0, 1, poly!(Gf8B [3 4])).unwrap();
     assert_eq!(identity.entry(0, 1).unwrap().degree(), Some(1));
-    let error = identity.set_entry(2, 0, poly_b(&[b(1)])).unwrap_err();
+    let error = identity.set_entry(2, 0, poly!(Gf8B[1])).unwrap_err();
     assert_eq!(
         error,
         MatrixError::IndexOutOfBounds {
@@ -387,7 +309,7 @@ fn identity_entry_accessors_and_error_display_hold() {
             columns: 2,
         }
     );
-    let display = alloc::format!("{identity:?}");
+    let display = format!("{identity:?}");
     assert!(display.contains("PolynomialMatrix"));
     let errors = [
         MatrixError::GeometryOverflow { context: "entries" },
@@ -416,9 +338,9 @@ fn identity_entry_accessors_and_error_display_hold() {
         },
     ];
     for error in errors {
-        let text = alloc::format!("{error}");
+        let text = format!("{error}");
         assert!(!text.is_empty());
-        let debug = alloc::format!("{error:?}");
+        let debug = format!("{error:?}");
         assert!(!debug.is_empty());
     }
     let from_reduce: MatrixError = polymat::ReduceError::AllocationFailed { entries: 4 }.into();
@@ -442,13 +364,13 @@ fn identity_entry_accessors_and_error_display_hold() {
 
 #[test]
 fn into_entries_round_trips_shape_and_rows() {
-    let entries = alloc::vec![
-        poly_b(&[b(1), b(1)]),
+    let entries = vec![
+        poly!(Gf8B [1 1]),
         Polynomial::zero(),
         Polynomial::zero(),
-        poly_b(&[b(2)]),
+        poly!(Gf8B[2]),
     ];
-    let owned = matrix(2, 2, entries.clone());
+    let owned = PolynomialMatrix::from_entries(2, 2, entries.clone()).unwrap();
     let (shape, flat) = owned.into_entries();
     assert_eq!(shape, (2, 2));
     assert_eq!(flat, entries);
@@ -469,16 +391,7 @@ fn into_entries_round_trips_shape_and_rows() {
 
 #[test]
 fn borrowed_row_slices_cover_bounds() {
-    let owned = matrix(
-        2,
-        2,
-        alloc::vec![
-            poly_b(&[b(1), b(1)]),
-            poly_b(&[b(2)]),
-            poly_b(&[b(3)]),
-            poly_b(&[b(4), b(5)]),
-        ],
-    );
+    let owned = mat!(Gf8B, 2, 2, [1 1], [2], [3], [4 5]);
     let first = owned.row(0).unwrap();
     assert_eq!(first.len(), 2);
     assert_eq!(first[0].degree(), Some(1));
@@ -497,12 +410,10 @@ fn borrowed_row_slices_cover_bounds() {
 fn signed_empty_slice_reduces_zero_column_shapes() {
     let mut empty = PolynomialMatrix::<Gf8B>::zeros(2, 0).unwrap();
     let preparation = empty.reduce_weak_popov_signed(&[]).unwrap();
-    assert_eq!(preparation.shifts, alloc::vec![]);
+    assert_eq!(preparation.shifts, vec![]);
     assert_eq!(preparation.offset, 0);
     assert_eq!(empty.shape(), (2, 0));
     let direct = ShiftPreparation::from_signed(&[]).unwrap();
-    assert_eq!(direct.shifts, alloc::vec![]);
+    assert_eq!(direct.shifts, vec![]);
     assert_eq!(direct.offset, 0);
 }
-
-extern crate alloc;

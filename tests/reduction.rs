@@ -2,15 +2,15 @@ mod fields;
 
 mod common;
 
-use fgf::Elem;
 use fgf::prime::Mersenne31;
+use fgf::{Elem, FieldBuffer};
 use fields::Gf8B;
 use polymat::{
     PopovLeadingTerm, ReduceError, WeakPopovRow, WeakPopovScratch, weak_popov,
     weak_popov_basis_scratch,
 };
 
-use common::{IndexedBasis, Row, multiply_transform};
+use common::{E, IndexedBasis, Row, multiply_transform};
 
 type B = Elem<Gf8B>;
 type P = Elem<Mersenne31>;
@@ -165,39 +165,80 @@ impl From<ReduceError> for AdapterError {
     }
 }
 
-#[derive(Debug)]
-struct RejectingRow(Row<Gf8B>);
+/// The single fault a [`FaultyRow`] injects into an otherwise healthy
+/// [`Row`].
+#[derive(Clone, Copy, Debug)]
+enum Fault {
+    /// Every update is rejected with a custom error.
+    RejectedUpdate,
+    /// The cached leading term is never reported.
+    MissingLeadingTerm,
+    /// Every reported coefficient is zero.
+    ZeroCoefficients,
+}
 
-impl WeakPopovRow<Gf8B> for RejectingRow {
+/// Row adapter wrapping a [`Row`] and injecting one [`Fault`].
+#[derive(Debug)]
+struct FaultyRow<F: FieldBuffer> {
+    row: Row<F>,
+    fault: Fault,
+}
+
+impl<F: FieldBuffer> FaultyRow<F> {
+    fn new(fault: Fault, columns: Vec<Vec<E<F>>>) -> Self {
+        Self {
+            row: Row::new(columns),
+            fault,
+        }
+    }
+}
+
+impl<F: FieldBuffer> WeakPopovRow<F> for FaultyRow<F> {
     type Error = AdapterError;
 
     fn column_count(&self) -> usize {
-        self.0.column_count()
+        self.row.column_count()
     }
 
     fn degree(&self, column: usize) -> Option<usize> {
-        self.0.degree(column)
+        self.row.degree(column)
     }
 
-    fn coefficient(&self, column: usize, degree: usize) -> B {
-        self.0.coefficient(column, degree)
+    fn coefficient(&self, column: usize, degree: usize) -> E<F> {
+        match self.fault {
+            Fault::ZeroCoefficients => E::<F>::ZERO,
+            _ => self.row.coefficient(column, degree),
+        }
+    }
+
+    fn leading_term(&self, shifts: &[usize]) -> Result<Option<PopovLeadingTerm>, Self::Error> {
+        match self.fault {
+            Fault::MissingLeadingTerm => Ok(None),
+            _ => self.row.leading_term(shifts).map_err(AdapterError::from),
+        }
     }
 
     fn add_scaled_shifted_assign(
         &mut self,
-        _scale: B,
-        _pivot: &Self,
-        _shift: usize,
+        scale: E<F>,
+        pivot: &Self,
+        shift: usize,
     ) -> Result<(), Self::Error> {
-        Err(AdapterError::UpdateRejected)
+        match self.fault {
+            Fault::RejectedUpdate => Err(AdapterError::UpdateRejected),
+            _ => self
+                .row
+                .add_scaled_shifted_assign(scale, &pivot.row, shift)
+                .map_err(AdapterError::from),
+        }
     }
 }
 
 #[test]
 fn native_callback_error_is_preserved() {
     let mut basis = [
-        RejectingRow(Row::<Gf8B>::new(vec![vec![b(0), b(1)]])),
-        RejectingRow(Row::<Gf8B>::new(vec![vec![b(1)]])),
+        FaultyRow::new(Fault::RejectedUpdate, vec![vec![b(0), b(1)]]),
+        FaultyRow::new(Fault::RejectedUpdate, vec![vec![b(1)]]),
     ];
     assert_eq!(
         weak_popov::<Gf8B, _>(&mut basis, &[0]),
@@ -205,81 +246,25 @@ fn native_callback_error_is_preserved() {
     );
 }
 
-#[derive(Debug)]
-struct InvalidMetadata(Row<Gf8B>);
-
-impl WeakPopovRow<Gf8B> for InvalidMetadata {
-    type Error = ReduceError;
-
-    fn column_count(&self) -> usize {
-        self.0.column_count()
-    }
-
-    fn degree(&self, column: usize) -> Option<usize> {
-        self.0.degree(column)
-    }
-
-    fn coefficient(&self, column: usize, degree: usize) -> B {
-        self.0.coefficient(column, degree)
-    }
-
-    fn leading_term(&self, _shifts: &[usize]) -> Result<Option<PopovLeadingTerm>, Self::Error> {
-        Ok(None)
-    }
-
-    fn add_scaled_shifted_assign(
-        &mut self,
-        scale: B,
-        pivot: &Self,
-        shift: usize,
-    ) -> Result<(), Self::Error> {
-        self.0.add_scaled_shifted_assign(scale, &pivot.0, shift)
-    }
-}
-
 #[test]
 fn invalid_cached_leading_metadata_is_rejected() {
-    let mut basis = [InvalidMetadata(Row::<Gf8B>::new(vec![vec![b(1)]]))];
+    let mut basis = [FaultyRow::new(Fault::MissingLeadingTerm, vec![vec![b(1)]])];
     assert_eq!(
         weak_popov::<Gf8B, _>(&mut basis, &[0]),
-        Err(ReduceError::InvalidLeadingTerm { row: 0 })
+        Err(AdapterError::Reduce(ReduceError::InvalidLeadingTerm {
+            row: 0
+        })),
     );
-}
-
-#[derive(Debug)]
-struct ZeroLeadingCoefficient(Row<Gf8B>);
-
-impl WeakPopovRow<Gf8B> for ZeroLeadingCoefficient {
-    type Error = ReduceError;
-
-    fn column_count(&self) -> usize {
-        self.0.column_count()
-    }
-
-    fn degree(&self, column: usize) -> Option<usize> {
-        self.0.degree(column)
-    }
-
-    fn coefficient(&self, _column: usize, _degree: usize) -> B {
-        B::ZERO
-    }
-
-    fn add_scaled_shifted_assign(
-        &mut self,
-        scale: B,
-        pivot: &Self,
-        shift: usize,
-    ) -> Result<(), Self::Error> {
-        self.0.add_scaled_shifted_assign(scale, &pivot.0, shift)
-    }
 }
 
 #[test]
 fn agreeing_metadata_with_zero_leading_coefficient_is_rejected() {
-    let mut basis = [ZeroLeadingCoefficient(Row::<Gf8B>::new(vec![vec![b(1)]]))];
+    let mut basis = [FaultyRow::new(Fault::ZeroCoefficients, vec![vec![b(1)]])];
     assert_eq!(
         weak_popov::<Gf8B, _>(&mut basis, &[0]),
-        Err(ReduceError::InvalidLeadingTerm { row: 0 })
+        Err(AdapterError::Reduce(ReduceError::InvalidLeadingTerm {
+            row: 0
+        })),
     );
 }
 

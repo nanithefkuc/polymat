@@ -23,6 +23,41 @@ use polymat::{
 
 type Gf16 = fgf::FiniteField<2, 16, fgf::extension::Extension<fgf::binary::Rijndael16, 2>>;
 
+/// Runs one check under every test field, appending the field's raw cast.
+macro_rules! across_fields {
+    ($call:ident $(, $argument:expr)* $(,)?) => {
+        $call::<Gf8B>($($argument,)* cast_u8);
+        $call::<Gf16>($($argument,)* cast_u16);
+        $call::<Mersenne31>($($argument,)* cast_u32);
+        $call::<Goldilocks>($($argument,)* cast_u64);
+    };
+}
+
+/// Runs the three residual-window shapes on the shared fixture per field.
+macro_rules! approximant_windows {
+    ($($field:ty, $cast:expr;)*) => {
+        $({
+            let basic = build::<$field>(3, 3, &BASIC, $cast);
+            // Unequal orders with a zero order mixed in.
+            check_approximant(&basic, &[3, 0, 5], &[0, 1, 2]);
+            // Zero orders impose nothing and return the identity.
+            check_approximant(&basic, &[0, 0, 0], &[0, 0, 0]);
+            // Unbalanced shifts.
+            check_approximant(&basic, &[2, 4, 1], &[0, 7, 3]);
+        })*
+    };
+}
+
+/// Sweeps one seeded 4-by-4 matrix per field through the shared check.
+macro_rules! seeded_fields {
+    ($ceiling:expr, $seed:expr, $shifts:expr, $($field:ty;)*) => {
+        $({
+            let matrix = seeded_matrix::<$field>(4, 4, $ceiling, $seed);
+            check_built_reduction(&matrix, $shifts);
+        })*
+    };
+}
+
 const WIDTHS: [usize; 3] = [0, 1, 4];
 
 /// Dense 3-by-3 fixture; coefficients are low-to-high per entry.
@@ -345,31 +380,19 @@ fn check_pade_shaped<F: FieldBuffer + PartialEq>(cast: fn(u64) -> F::Raw) {
 
 #[test]
 fn slab_matches_owned_reduction_across_fields() {
-    check_reduction::<Gf8B>(3, 3, &BASIC, &[0, 0, 0], cast_u8);
-    check_reduction::<Gf16>(3, 3, &BASIC, &[0, 0, 0], cast_u16);
-    check_reduction::<Mersenne31>(3, 3, &BASIC, &[0, 0, 0], cast_u32);
-    check_reduction::<Goldilocks>(3, 3, &BASIC, &[0, 0, 0], cast_u64);
+    across_fields!(check_reduction, 3, 3, &BASIC, &[0, 0, 0]);
     // Shifted runs exercise shifted-degree arithmetic in the slab scan.
-    check_reduction::<Gf8B>(3, 3, &BASIC, &[1, 0, 2], cast_u8);
-    check_reduction::<Gf16>(3, 3, &BASIC, &[1, 0, 2], cast_u16);
-    check_reduction::<Mersenne31>(3, 3, &BASIC, &[1, 0, 2], cast_u32);
-    check_reduction::<Goldilocks>(3, 3, &BASIC, &[1, 0, 2], cast_u64);
+    across_fields!(check_reduction, 3, 3, &BASIC, &[1, 0, 2]);
 }
 
 #[test]
 fn forced_repitch_matches_owned_reduction_across_fields() {
-    check_reduction::<Gf8B>(3, 3, &REPITCH, &[20, 0, 0], cast_u8);
-    check_reduction::<Gf16>(3, 3, &REPITCH, &[20, 0, 0], cast_u16);
-    check_reduction::<Mersenne31>(3, 3, &REPITCH, &[20, 0, 0], cast_u32);
-    check_reduction::<Goldilocks>(3, 3, &REPITCH, &[20, 0, 0], cast_u64);
+    across_fields!(check_reduction, 3, 3, &REPITCH, &[20, 0, 0]);
 }
 
 #[test]
 fn tracked_witness_outgrows_the_reduced_basis_across_fields() {
-    check_witness_growth::<Gf8B>(cast_u8);
-    check_witness_growth::<Gf16>(cast_u16);
-    check_witness_growth::<Mersenne31>(cast_u32);
-    check_witness_growth::<Goldilocks>(cast_u64);
+    across_fields!(check_witness_growth);
 }
 
 fn check_witness_growth<F: FieldBuffer>(cast: fn(u64) -> F::Raw) {
@@ -387,10 +410,7 @@ fn check_witness_growth<F: FieldBuffer>(cast: fn(u64) -> F::Raw) {
 
 #[test]
 fn skewed_sparse_rows_match_owned_reduction_across_fields() {
-    check_reduction::<Gf8B>(4, 5, &SKEWED, &[0; 5], cast_u8);
-    check_reduction::<Gf16>(4, 5, &SKEWED, &[0; 5], cast_u16);
-    check_reduction::<Mersenne31>(4, 5, &SKEWED, &[0; 5], cast_u32);
-    check_reduction::<Goldilocks>(4, 5, &SKEWED, &[0; 5], cast_u64);
+    across_fields!(check_reduction, 4, 5, &SKEWED, &[0; 5]);
 }
 
 #[test]
@@ -469,38 +489,14 @@ fn degree_overflow_error_matches_the_owned_reducer_and_leaves_matrix_unchanged()
 
 #[test]
 fn residual_window_matches_owned_approximant_across_fields() {
-    let basic = build::<Gf8B>(3, 3, &BASIC, cast_u8);
-    // Unequal orders with a zero order mixed in.
-    check_approximant(&basic, &[3, 0, 5], &[0, 1, 2]);
-    // Zero orders impose nothing and return the identity.
-    check_approximant(&basic, &[0, 0, 0], &[0, 0, 0]);
-    // Unbalanced shifts.
-    check_approximant(&basic, &[2, 4, 1], &[0, 7, 3]);
-
-    let cast16: fn(u64) -> u16 = cast_u16;
-    let basic16 = build::<Gf16>(3, 3, &BASIC, cast16);
-    check_approximant(&basic16, &[3, 0, 5], &[0, 1, 2]);
-    check_approximant(&basic16, &[0, 0, 0], &[0, 0, 0]);
-    check_approximant(&basic16, &[2, 4, 1], &[0, 7, 3]);
-
-    let cast32: fn(u64) -> u32 = cast_u32;
-    let basic32 = build::<Mersenne31>(3, 3, &BASIC, cast32);
-    check_approximant(&basic32, &[3, 0, 5], &[0, 1, 2]);
-    check_approximant(&basic32, &[0, 0, 0], &[0, 0, 0]);
-    check_approximant(&basic32, &[2, 4, 1], &[0, 7, 3]);
-
-    let basic64 = build::<Goldilocks>(3, 3, &BASIC, cast_u64);
-    check_approximant(&basic64, &[3, 0, 5], &[0, 1, 2]);
-    check_approximant(&basic64, &[0, 0, 0], &[0, 0, 0]);
-    check_approximant(&basic64, &[2, 4, 1], &[0, 7, 3]);
+    approximant_windows!(
+        Gf8B, cast_u8; Gf16, cast_u16; Mersenne31, cast_u32; Goldilocks, cast_u64;
+    );
 }
 
 #[test]
 fn residual_window_matches_on_simultaneous_pade_shapes_across_fields() {
-    check_pade_shaped::<Gf8B>(cast_u8);
-    check_pade_shaped::<Gf16>(cast_u16);
-    check_pade_shaped::<Mersenne31>(cast_u32);
-    check_pade_shaped::<Goldilocks>(cast_u64);
+    across_fields!(check_pade_shaped);
 }
 
 #[test]
@@ -520,15 +516,11 @@ fn seeded_lane_crossing_sweep_matches_owned_reduction_across_fields() {
     for ceiling in 0..=40 {
         let mut seed = 0x9e37_79b9_7f4a_7c15 ^ ceiling as u64;
         let shifts = seeded_shifts(4, 7, &mut seed);
-        check_built_reduction(&seeded_matrix::<Gf8B>(4, 4, ceiling, &mut seed), &shifts);
-        check_built_reduction(&seeded_matrix::<Gf16>(4, 4, ceiling, &mut seed), &shifts);
-        check_built_reduction(
-            &seeded_matrix::<Mersenne31>(4, 4, ceiling, &mut seed),
+        seeded_fields!(
+            ceiling,
+            &mut seed,
             &shifts,
-        );
-        check_built_reduction(
-            &seeded_matrix::<Goldilocks>(4, 4, ceiling, &mut seed),
-            &shifts,
+            Gf8B; Gf16; Mersenne31; Goldilocks;
         );
     }
 }

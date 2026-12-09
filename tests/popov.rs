@@ -1,34 +1,48 @@
 mod fields;
 
-use fgf::Elem;
+use fgf::FieldBuffer;
 use fgf::prime::Mersenne31;
 use fields::Gf8B;
 use poly_ring::poly::Polynomial;
 use polymat::PolynomialMatrix;
 
-type B = Elem<Gf8B>;
-type P = Elem<Mersenne31>;
-
-fn b(value: u8) -> B {
-    Elem::<Gf8B>::from_raw(value)
+/// Builds one polynomial from raw field words, low-to-high degree; an
+/// empty list is the zero polynomial.
+macro_rules! poly {
+    ($field:ty [$($coefficients:expr)*]) => {{
+        let coefficients: Vec<fgf::Elem<$field>> =
+            vec![$(fgf::Elem::<$field>::from_raw($coefficients)),*];
+        if coefficients.is_empty() {
+            poly_ring::poly::Polynomial::zero()
+        } else {
+            poly_ring::poly::Polynomial::from_coefficients(&coefficients).unwrap()
+        }
+    }};
 }
 
-fn p(value: u32) -> P {
-    Elem::<Mersenne31>::from_raw(value)
+/// Builds a polynomial vector from raw field words.
+macro_rules! polys {
+    ($field:ty, $([$($coefficients:expr)*]),* $(,)?) => {
+        [$(poly!($field [$($coefficients)*])),*]
+    };
 }
 
-fn poly_b(coefficients: &[B]) -> Polynomial<Gf8B> {
-    Polynomial::from_coefficients(coefficients).unwrap()
+/// Builds a polynomial matrix from row-major raw field words.
+macro_rules! mat {
+    ($field:ty, $rows:expr, $columns:expr, $([$($coefficients:expr)*]),* $(,)?) => {
+        polymat::PolynomialMatrix::from_entries(
+            $rows,
+            $columns,
+            Vec::from(polys!($field, $([$($coefficients)*]),*)),
+        )
+        .unwrap()
+    };
 }
 
-fn poly_p(coefficients: &[P]) -> Polynomial<Mersenne31> {
-    Polynomial::from_coefficients(coefficients).unwrap()
-}
-
-fn mul_matrix(
-    left: &PolynomialMatrix<Gf8B>,
-    right: &PolynomialMatrix<Gf8B>,
-) -> PolynomialMatrix<Gf8B> {
+fn mul<F: FieldBuffer>(
+    left: &PolynomialMatrix<F>,
+    right: &PolynomialMatrix<F>,
+) -> PolynomialMatrix<F> {
     let (rows, _) = left.shape();
     let (_, columns) = right.shape();
     let mut out = PolynomialMatrix::zeros(rows, columns).unwrap();
@@ -39,68 +53,28 @@ fn mul_matrix(
 #[test]
 fn validators_distinguish_three_forms() {
     // Weak but unordered: leading columns [1, 0].
-    let mut unordered = PolynomialMatrix::from_entries(
-        2,
-        2,
-        alloc::vec![
-            Polynomial::zero(),
-            poly_b(&[b(1)]),
-            poly_b(&[b(1)]),
-            Polynomial::zero()
-        ],
-    )
-    .unwrap();
+    let mut unordered = mat!(Gf8B, 2, 2, [], [1], [1], []);
     assert!(unordered.is_weak_popov(&[0, 0]));
     assert!(!unordered.is_ordered_weak_popov(&[0, 0]));
     assert!(!unordered.is_popov(&[0, 0]));
     let permutation = unordered.order_weak_popov(&[0, 0]).unwrap();
-    assert_eq!(permutation, alloc::vec![1, 0]);
+    assert_eq!(permutation, vec![1, 0]);
     assert!(unordered.is_ordered_weak_popov(&[0, 0]));
     // Ordered but not canonical: pivot column 0 has an entry of equal degree.
-    let mut unreduced = PolynomialMatrix::from_entries(
-        2,
-        2,
-        alloc::vec![
-            poly_b(&[b(1), b(1)]),
-            poly_b(&[b(1)]),
-            poly_b(&[b(2), b(2)]),
-            poly_b(&[b(0), b(1)]),
-        ],
-    )
-    .unwrap();
+    let mut unreduced = mat!(Gf8B, 2, 2, [1 1], [1], [2 2], [0 1]);
     unreduced.reduce_weak_popov(&[0, 0]).unwrap();
     unreduced.order_weak_popov(&[0, 0]).unwrap();
     assert!(unreduced.is_ordered_weak_popov(&[0, 0]));
     assert!(!unreduced.is_popov(&[0, 0]));
     // Duplicate leading columns are not weak.
-    let duplicate = PolynomialMatrix::from_entries(
-        2,
-        2,
-        alloc::vec![
-            poly_b(&[b(1)]),
-            Polynomial::zero(),
-            poly_b(&[b(2)]),
-            Polynomial::zero()
-        ],
-    )
-    .unwrap();
+    let duplicate = mat!(Gf8B, 2, 2, [1], [], [2], []);
     assert!(!duplicate.is_weak_popov(&[0, 0]));
     assert!(!duplicate.is_popov(&[1]));
 }
 
 #[test]
 fn canonical_form_is_monic_and_column_reduced() {
-    let mut basis = PolynomialMatrix::from_entries(
-        2,
-        2,
-        alloc::vec![
-            poly_b(&[b(2), b(2)]),
-            poly_b(&[b(1)]),
-            poly_b(&[b(3), b(0), b(3)]),
-            poly_b(&[b(1), b(1)]),
-        ],
-    )
-    .unwrap();
+    let mut basis = mat!(Gf8B, 2, 2, [2 2], [1], [3 0 3], [1 1]);
     basis.reduce_popov(&[0, 0]).unwrap();
     assert!(basis.is_popov(&[0, 0]));
     // Every pivot is monic.
@@ -108,7 +82,7 @@ fn canonical_form_is_monic_and_column_reduced() {
         let (column, _) = basis.pivot_profile(&[0, 0]).unwrap()[row].unwrap();
         assert_eq!(
             basis.entry(row, column).unwrap().leading_coefficient(),
-            Some(b(1))
+            Some(fgf::Elem::<Gf8B>::from_raw(1))
         );
     }
 }
@@ -117,19 +91,9 @@ fn canonical_form_is_monic_and_column_reduced() {
 fn canonical_form_is_invariant_under_unimodular_change() {
     // Two generating sets for the same module: the second adds (1+x) times
     // row 0 to row 1 and swaps the rows.
-    let first = PolynomialMatrix::from_entries(
-        2,
-        2,
-        alloc::vec![
-            poly_b(&[b(1), b(1)]),
-            poly_b(&[b(1)]),
-            poly_b(&[b(1), b(0), b(1)]),
-            poly_b(&[b(1), b(1)]),
-        ],
-    )
-    .unwrap();
-    let scale = poly_b(&[b(1), b(1)]);
-    let mut second_entries = alloc::vec![];
+    let first = mat!(Gf8B, 2, 2, [1 1], [1], [1 0 1], [1 1]);
+    let scale = poly!(Gf8B [1 1]);
+    let mut second_entries = vec![];
     for row in 0..2 {
         for column in 0..2 {
             second_entries.push(first.entry(row, column).unwrap().clone());
@@ -174,26 +138,11 @@ fn canonical_form_is_invariant_full_rank_with_shifts() {
     // Full-rank 3x3 module where column reduction between two pivots runs:
     // row 2 carries an above-degree entry in pivot column 0 that the
     // shifted order (column 0 first) keeps reducible.
-    let first = PolynomialMatrix::from_entries(
-        3,
-        3,
-        alloc::vec![
-            poly_b(&[b(1), b(1)]),
-            poly_b(&[b(1)]),
-            Polynomial::zero(),
-            poly_b(&[b(0), b(1), b(1)]),
-            poly_b(&[b(1), b(0), b(1)]),
-            poly_b(&[b(1)]),
-            poly_b(&[b(1), b(0), b(0), b(1)]),
-            poly_b(&[b(2)]),
-            poly_b(&[b(1), b(1)]),
-        ],
-    )
-    .unwrap();
-    let shifts = alloc::vec![2, 0, 1];
+    let first = mat!(Gf8B, 3, 3, [1 1], [1], [], [0 1 1], [1 0 1], [1], [1 0 0 1], [2], [1 1]);
+    let shifts = vec![2, 0, 1];
     let mut second = first.clone();
     // Unimodular change: row2 += x * row0; row1 += row0; then swap rows 0,1.
-    let x = poly_b(&[b(0), b(1)]);
+    let x = poly!(Gf8B [0 1]);
     for column in 0..3 {
         let mut updated = second.entry(2, column).unwrap().clone();
         let multiple = second.entry(0, column).unwrap().multiply(&x).unwrap();
@@ -228,21 +177,11 @@ fn canonical_form_is_invariant_full_rank_with_shifts() {
 
 #[test]
 fn tracked_canonical_preserves_transformation_identity() {
-    let original = PolynomialMatrix::from_entries(
-        2,
-        2,
-        alloc::vec![
-            poly_b(&[b(1), b(1)]),
-            poly_b(&[b(1)]),
-            poly_b(&[b(1), b(0), b(1)]),
-            poly_b(&[b(1), b(1)]),
-        ],
-    )
-    .unwrap();
+    let original = mat!(Gf8B, 2, 2, [1 1], [1], [1 0 1], [1 1]);
     let mut reduced = original.clone();
     let transform = reduced.reduce_popov_tracked(&[0, 0]).unwrap();
     assert!(reduced.is_popov(&[0, 0]));
-    let product = mul_matrix(&transform, &original);
+    let product = mul(&transform, &original);
     assert_eq!(product, reduced);
     // Rank-deficient input keeps its shape with zero-row padding.
     let mut dependent = original.clone();
@@ -254,68 +193,36 @@ fn tracked_canonical_preserves_transformation_identity() {
 
 #[test]
 fn predictable_degree_bounds_combinations() {
-    let mut basis = PolynomialMatrix::from_entries(
-        2,
-        2,
-        alloc::vec![
-            poly_b(&[b(1)]),
-            Polynomial::zero(),
-            Polynomial::zero(),
-            poly_b(&[b(1), b(1)])
-        ],
-    )
-    .unwrap();
+    let mut basis = mat!(Gf8B, 2, 2, [1], [], [], [1 1]);
     basis.reduce_popov(&[0, 1]).unwrap();
     // Row degrees: row0 shifted 0, row1 shifted 1+1=2. Combination [x^2, x]
     // predicts max(0+2, 2+1) = 3.
-    let combination = alloc::vec![poly_b(&[b(0), b(0), b(1)]), poly_b(&[b(0), b(1)])];
+    let combination = polys!(Gf8B, [0 0 1], [0 1]);
     assert_eq!(basis.predictable_degree(&[0, 1], &combination), Some(3));
-    let zero_combination = alloc::vec![Polynomial::zero(), Polynomial::zero()];
+    let zero_combination = polys!(Gf8B, [], []);
     assert_eq!(basis.predictable_degree(&[0, 1], &zero_combination), None);
 }
 
 #[test]
 fn odd_characteristic_canonical_is_monic() {
-    let mut basis = PolynomialMatrix::from_entries(
-        2,
-        2,
-        alloc::vec![
-            poly_p(&[p(2), p(2)]),
-            poly_p(&[p(1)]),
-            poly_p(&[p(3), p(0), p(3)]),
-            poly_p(&[p(1), p(1)]),
-        ],
-    )
-    .unwrap();
+    let mut basis = mat!(Mersenne31, 2, 2, [2 2], [1], [3 0 3], [1 1]);
     basis.reduce_popov(&[0, 0]).unwrap();
     assert!(basis.is_popov(&[0, 0]));
     for row in 0..2 {
         let (column, _) = basis.pivot_profile(&[0, 0]).unwrap()[row].unwrap();
         assert_eq!(
             basis.entry(row, column).unwrap().leading_coefficient(),
-            Some(p(1))
+            Some(fgf::Elem::<Mersenne31>::from_raw(1))
         );
     }
 }
 
 #[test]
 fn ordering_rejects_bad_shifts_and_zero_rows_sort_last() {
-    let mut basis = PolynomialMatrix::from_entries(
-        3,
-        2,
-        alloc::vec![
-            Polynomial::zero(),
-            Polynomial::zero(),
-            poly_b(&[b(1)]),
-            Polynomial::zero(),
-            Polynomial::zero(),
-            poly_b(&[b(1), b(1)]),
-        ],
-    )
-    .unwrap();
+    let mut basis = mat!(Gf8B, 3, 2, [], [], [1], [], [], [1 1]);
     assert!(basis.order_weak_popov(&[0]).is_err());
     let permutation = basis.order_weak_popov(&[0, 0]).unwrap();
-    assert_eq!(permutation, alloc::vec![1, 2, 0]);
+    assert_eq!(permutation, vec![1, 2, 0]);
     assert!(basis.is_ordered_weak_popov(&[0, 0]));
     // Nonzero row after a zero row is not ordered.
     let mut swapped = basis.clone();
@@ -338,17 +245,7 @@ fn ordering_rejects_bad_shifts_and_zero_rows_sort_last() {
 #[test]
 fn validators_reject_nonmonic_and_unreduced_pivots() {
     // Non-monic pivot: ordered but not canonical.
-    let mut basis = PolynomialMatrix::from_entries(
-        2,
-        2,
-        alloc::vec![
-            poly_b(&[b(2), b(2)]),
-            Polynomial::zero(),
-            Polynomial::zero(),
-            poly_b(&[b(1)]),
-        ],
-    )
-    .unwrap();
+    let mut basis = mat!(Gf8B, 2, 2, [2 2], [], [], [1]);
     basis.reduce_weak_popov(&[0, 0]).unwrap();
     basis.order_weak_popov(&[0, 0]).unwrap();
     assert!(basis.is_ordered_weak_popov(&[0, 0]));
@@ -357,17 +254,7 @@ fn validators_reject_nonmonic_and_unreduced_pivots() {
     // still ordered weak: under shifts [0, 10] row 1 leads in column 1
     // (shifted 0+10) while its column-0 entry (degree 5) exceeds the
     // column-0 pivot degree 1.
-    let raw = PolynomialMatrix::from_entries(
-        2,
-        2,
-        alloc::vec![
-            poly_b(&[b(1), b(1)]),
-            Polynomial::zero(),
-            poly_b(&[b(0), b(0), b(0), b(0), b(0), b(1)]),
-            poly_b(&[b(1)]),
-        ],
-    )
-    .unwrap();
+    let raw = mat!(Gf8B, 2, 2, [1 1], [], [0 0 0 0 0 1], [1]);
     assert!(raw.is_weak_popov(&[0, 10]));
     assert!(raw.is_ordered_weak_popov(&[0, 10]));
     assert!(!raw.is_popov(&[0, 10]));
@@ -377,17 +264,7 @@ fn validators_reject_nonmonic_and_unreduced_pivots() {
 fn tracked_odd_characteristic_canonical_holds_identity() {
     // Exercises the tracked monic-scaling path (pivots 2, 3 need inverses)
     // and the tracked column-reduction witness update.
-    let original = PolynomialMatrix::from_entries(
-        2,
-        2,
-        alloc::vec![
-            poly_p(&[p(2), p(2)]),
-            poly_p(&[p(1), p(0), p(1)]),
-            poly_p(&[p(3), p(0), p(3)]),
-            poly_p(&[p(1), p(1)]),
-        ],
-    )
-    .unwrap();
+    let original = mat!(Mersenne31, 2, 2, [2 2], [1 0 1], [3 0 3], [1 1]);
     let mut reduced = original.clone();
     let transform = reduced.reduce_popov_tracked(&[0, 0]).unwrap();
     assert!(reduced.is_popov(&[0, 0]));
@@ -404,10 +281,5 @@ fn empty_and_zero_matrices_have_stable_forms() {
     let mut zero = PolynomialMatrix::<Gf8B>::zeros(2, 2).unwrap();
     zero.reduce_popov(&[0, 0]).unwrap();
     assert!(zero.is_popov(&[0, 0]));
-    assert_eq!(
-        zero.pivot_profile(&[0, 0]).unwrap(),
-        alloc::vec![None, None]
-    );
+    assert_eq!(zero.pivot_profile(&[0, 0]).unwrap(), vec![None, None]);
 }
-
-extern crate alloc;

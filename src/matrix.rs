@@ -13,7 +13,7 @@ use core::fmt;
 use crate::ReduceError;
 use fgf::{Elem, FieldBuffer};
 use poly_ring::poly::Polynomial;
-use poly_ring::{AllocationError, DivisionError, RemainderError};
+use poly_ring::{AllocationError, RemainderError};
 
 pub(crate) mod reference;
 
@@ -111,13 +111,6 @@ impl MatrixError {
         match error {
             RemainderError::Allocation(error) => Self::Polynomial(error),
             _ => unreachable!("division uses a nonzero polynomial pivot or gcd"),
-        }
-    }
-
-    pub(crate) fn from_exact_division(error: DivisionError) -> Self {
-        match error {
-            DivisionError::Allocation(error) => Self::Polynomial(error),
-            _ => unreachable!("Bareiss elimination divides exactly by its prior nonzero pivot"),
         }
     }
 }
@@ -282,6 +275,12 @@ impl<F: FieldBuffer> PolynomialMatrix<F> {
             return None;
         }
         self.entries.get(row * self.columns + column)
+    }
+
+    /// Returns the entry at in-bounds `(row, column)` coordinates.
+    pub(crate) fn at(&self, row: usize, column: usize) -> &Polynomial<F> {
+        self.entry(row, column)
+            .expect("in-bounds coordinates address a stored entry")
     }
 
     /// Replaces the entry at `(row, column)` with a normalized polynomial.
@@ -574,7 +573,18 @@ impl<F: FieldBuffer> PolynomialMatrix<F> {
                 shifts: shifts.len(),
             });
         }
-        if self.rows == 0 || self.columns == 0 {
+        if self.columns == 0 {
+            return Ok(true);
+        }
+        if self.rows <= 1 {
+            for (entry, &shift) in self.entries.iter().zip(shifts.iter()) {
+                let Some(degree) = entry.degree() else {
+                    continue;
+                };
+                degree.checked_add(shift).ok_or(MatrixError::Reduction(
+                    ReduceError::DegreeOverflow { degree, shift },
+                ))?;
+            }
             return Ok(true);
         }
         let mut seen = alloc::vec![false; self.columns];

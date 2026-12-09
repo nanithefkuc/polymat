@@ -11,9 +11,13 @@ use crate::reduction::popov::PolynomialScratch;
 impl<F: FieldBuffer> PolynomialMatrix<F> {
     /// Returns the determinant of a square matrix with its field unit.
     ///
-    /// Zero on singular input; one for 0-by-0. Computed by Bareiss
-    /// fraction-free elimination with swap-sign tracking: each row swap
-    /// negates the determinant, and every division is exact over Fq\[x\].
+    /// Zero on singular input; one for 0-by-0. Sizes up to 4 rows use
+    /// division-free expansion: the 2-by-2 minor formula, cofactor
+    /// expansion along the first row, and a Laplace expansion along the
+    /// first two rows with their complementary minors. Larger sizes use
+    /// Bareiss fraction-free elimination with swap-sign tracking: each row
+    /// swap negates the determinant, and every division is exact over
+    /// Fq\[x\].
     ///
     /// # Errors
     ///
@@ -28,27 +32,117 @@ impl<F: FieldBuffer> PolynomialMatrix<F> {
                 found: columns,
             });
         }
-        if rows == 0 {
-            return Polynomial::one().map_err(MatrixError::Polynomial);
-        }
-        // Bareiss fraction-free elimination: work[i,j] = (work[i,j] *
-        // prev - work[i,k] * work[k,j]) / prev_prev, exact at every step
-        // over the GCD domain Fq[x]. Row swaps negate the determinant.
-        let mut work = self.clone();
         let mut scratch = PolynomialScratch::default();
+        match rows {
+            0 => Polynomial::one().map_err(MatrixError::Polynomial),
+            1 => Ok(self.entry(0, 0).cloned().unwrap_or_default()),
+            2 => minor_2x2(
+                self.at(0, 0),
+                self.at(0, 1),
+                self.at(1, 0),
+                self.at(1, 1),
+                &mut scratch,
+            ),
+            3 => {
+                let mut total = Polynomial::zero();
+                let complementary = [[1, 2], [0, 2], [0, 1]];
+                for (column, sign) in [
+                    (0, Elem::<F>::ONE),
+                    (1, Elem::<F>::ONE.neg()),
+                    (2, Elem::<F>::ONE),
+                ] {
+                    let [first, second] = complementary[column];
+                    let cofactor = minor_2x2(
+                        self.at(1, first),
+                        self.at(1, second),
+                        self.at(2, first),
+                        self.at(2, second),
+                        &mut scratch,
+                    )?;
+                    if cofactor.is_zero() || self.at(0, column).is_zero() {
+                        continue;
+                    }
+                    self.at(0, column)
+                        .multiply_into(&cofactor, &mut scratch.product)?;
+                    total.add_scaled_assign(sign, &scratch.product)?;
+                }
+                Ok(total)
+            }
+            4 => {
+                // Laplace expansion along rows 0 and 1: each 2-by-2 minor
+                // on columns (c0, c1) pairs with the complementary minor
+                // (d0, d1) on rows 2 and 3, signed by (-1)^(1 + c0 + c1).
+                let mut total = Polynomial::zero();
+                for (c0, c1, d0, d1) in [
+                    (0, 1, 2, 3),
+                    (0, 2, 1, 3),
+                    (0, 3, 1, 2),
+                    (1, 2, 0, 3),
+                    (1, 3, 0, 2),
+                    (2, 3, 0, 1),
+                ] {
+                    let top = minor_2x2(
+                        self.at(0, c0),
+                        self.at(0, c1),
+                        self.at(1, c0),
+                        self.at(1, c1),
+                        &mut scratch,
+                    )?;
+                    let bottom = minor_2x2(
+                        self.at(2, d0),
+                        self.at(2, d1),
+                        self.at(3, d0),
+                        self.at(3, d1),
+                        &mut scratch,
+                    )?;
+                    if top.is_zero() || bottom.is_zero() {
+                        continue;
+                    }
+                    top.multiply_into(&bottom, &mut scratch.product)?;
+                    let sign = if (c0 + c1) % 2 == 1 {
+                        Elem::<F>::ONE
+                    } else {
+                        Elem::<F>::ONE.neg()
+                    };
+                    total.add_scaled_assign(sign, &scratch.product)?;
+                }
+                Ok(total)
+            }
+            _ => self.bareiss_determinant(rows, columns, scratch),
+        }
+    }
+
+    /// Returns the determinant of a square matrix of at least 5 rows by
+    /// Bareiss fraction-free elimination.
+    fn bareiss_determinant(
+        &self,
+        rows: usize,
+        columns: usize,
+        mut scratch: PolynomialScratch<F>,
+    ) -> Result<Polynomial<F>, MatrixError> {
+        // work[i,j] <- (work[i,j] * work[k,k] - work[i,k] * work[k,j]) / p,
+        // where p is the pivot of step k-1 and one at step 0. Every
+        // quotient is a minor of the input up to sign, so each division is
+        // exact. Entries left of the active column are never read again.
+        let mut work = self.clone();
         let mut sign = Elem::<F>::ONE;
         let mut previous = Polynomial::one().map_err(MatrixError::Polynomial)?;
-        for pivot in 0..rows {
-            let mut selected: Option<usize> = None;
+        for pivot in 0..rows - 1 {
+            // The lowest-degree nonzero entry keeps the pivot column
+            // products short.
+            let mut selected: Option<(usize, usize)> = None;
             for row in pivot..rows {
-                if selected.is_none()
-                    && work.entry(row, pivot).is_some_and(|entry| !entry.is_zero())
-                {
-                    selected = Some(row);
-                    break;
+                let Some(entry) = work.entry(row, pivot) else {
+                    continue;
+                };
+                let Some(degree) = entry.degree() else {
+                    continue;
+                };
+                if selected.is_none_or(|(current, _)| degree < current) {
+                    selected = Some((degree, row));
                 }
             }
-            let Some(selected_row) = selected else {
+            let Some((_, selected_row)) = selected else {
                 return Ok(Polynomial::zero());
             };
             if selected_row != pivot {
@@ -56,33 +150,45 @@ impl<F: FieldBuffer> PolynomialMatrix<F> {
                 sign = sign.neg();
             }
             let pivot_entry = work.entry(pivot, pivot).cloned().unwrap_or_default();
+            let scale = match previous.degree() {
+                Some(0) => Some(FieldElem::inv(previous.coefficient(0))),
+                _ => None,
+            };
             for row in pivot + 1..rows {
+                let (pivot_row, target) = work
+                    .row_pair_mut(pivot, row)
+                    .expect("pivot and target rows are distinct and in bounds");
                 for column in pivot + 1..columns {
-                    let zero = Polynomial::zero();
-                    let entry = work.entry(row, column).unwrap_or(&zero);
-                    let sub = work.entry(row, pivot).unwrap_or(&zero);
-                    let factor = work.entry(pivot, column).unwrap_or(&zero);
-                    entry.multiply_into(&pivot_entry, &mut scratch.sum)?;
-                    sub.multiply_into(factor, &mut scratch.product)?;
+                    target[column].multiply_into(&pivot_row[pivot], &mut scratch.sum)?;
+                    target[pivot].multiply_into(&pivot_row[column], &mut scratch.product)?;
                     scratch
                         .sum
                         .add_scaled_assign(Elem::<F>::ONE.neg(), &scratch.product)?;
-                    let exact = scratch
-                        .sum
-                        .divide_exact(&previous)
-                        .map_err(MatrixError::from_exact_division)?;
-                    work.set_entry(row, column, exact)?;
+                    if previous.is_one() {
+                        core::mem::swap(&mut target[column], &mut scratch.sum);
+                    } else if let Some(scale) = scale {
+                        scratch.sum.scale_assign(scale);
+                        core::mem::swap(&mut target[column], &mut scratch.sum);
+                    } else {
+                        scratch
+                            .sum
+                            .div_rem_into(&previous, &mut scratch.quotient, &mut scratch.remainder)
+                            .map_err(MatrixError::from_nonzero_divisor)?;
+                        debug_assert!(
+                            scratch.remainder.is_zero(),
+                            "Bareiss elimination divides exactly by its prior nonzero pivot"
+                        );
+                        core::mem::swap(&mut target[column], &mut scratch.quotient);
+                    }
                 }
-            }
-            for row in pivot + 1..rows {
-                work.set_entry(row, pivot, Polynomial::zero())?;
             }
             previous = pivot_entry;
         }
-        let mut determinant = work
-            .entry(rows - 1, columns - 1)
-            .cloned()
-            .unwrap_or_default();
+        let last = work
+            .row_mut(rows - 1)
+            .and_then(|row| row.last_mut())
+            .expect("a square matrix of at least five rows has a last entry");
+        let mut determinant = core::mem::replace(last, Polynomial::zero());
         determinant.scale_assign(sign);
         Ok(determinant)
     }
@@ -125,6 +231,22 @@ impl<F: FieldBuffer> PolynomialMatrix<F> {
         }
         Ok(Some(hermite.witness))
     }
+}
+
+/// Returns `a * d - b * c`, the determinant of a 2-by-2 polynomial block.
+pub(crate) fn minor_2x2<F: FieldBuffer>(
+    a: &Polynomial<F>,
+    b: &Polynomial<F>,
+    c: &Polynomial<F>,
+    d: &Polynomial<F>,
+    scratch: &mut PolynomialScratch<F>,
+) -> Result<Polynomial<F>, MatrixError> {
+    a.multiply_into(d, &mut scratch.sum)?;
+    b.multiply_into(c, &mut scratch.product)?;
+    scratch
+        .sum
+        .add_scaled_assign(Elem::<F>::ONE.neg(), &scratch.product)?;
+    Ok(core::mem::replace(&mut scratch.sum, Polynomial::zero()))
 }
 
 /// Returns the Leibniz determinant of a tiny square matrix: the signed

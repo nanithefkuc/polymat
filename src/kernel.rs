@@ -14,6 +14,9 @@ use poly_ring::poly::Polynomial;
 
 use crate::matrix::{MatrixError, PolynomialMatrix};
 
+use crate::normal::det::minor_2x2;
+use crate::reduction::popov::PolynomialScratch;
+
 /// Row-module membership of `target` in the rows of `basis`.
 #[derive(Debug, Clone)]
 pub struct MembershipWitness<F: FieldBuffer> {
@@ -129,22 +132,33 @@ impl<F: FieldBuffer> PolynomialMatrix<F> {
                 shifts: shifts.len(),
             });
         }
-        let mut reduced = self.clone();
-        let reduction_shifts = alloc::vec![0; self.shape().1];
+        self.clone().into_left_kernel_weak_popov(shifts)
+    }
+
+    /// Consumes `self` into its left kernel in place of the clone
+    /// [`PolynomialMatrix::left_kernel_weak_popov`] reduces; callers
+    /// validate `shifts.len() == self.shape().0` first.
+    fn into_left_kernel_weak_popov(
+        self,
+        shifts: &[usize],
+    ) -> Result<PolynomialMatrix<F>, MatrixError> {
+        let rows = self.shape().0;
+        let mut reduced = self;
+        let reduction_shifts = alloc::vec![0; reduced.shape().1];
         let transform = reduced.reduce_weak_popov_tracked(&reduction_shifts)?;
         let mut generators = Vec::new();
         for row in 0..reduced.shape().0 {
             if reduced.row_is_zero(row) {
-                for column in 0..self.shape().0 {
+                for column in 0..rows {
                     generators.push(transform.entry(row, column).cloned().unwrap_or_default());
                 }
             }
         }
         if generators.is_empty() {
-            return PolynomialMatrix::zeros(0, self.shape().0);
+            return PolynomialMatrix::zeros(0, rows);
         }
-        let rows_out = generators.len() / self.shape().0.max(1);
-        let mut kernel = PolynomialMatrix::from_entries(rows_out, self.shape().0, generators)?;
+        let rows_out = generators.len() / rows.max(1);
+        let mut kernel = PolynomialMatrix::from_entries(rows_out, rows, generators)?;
         kernel.reduce_weak_popov(shifts)?;
         Ok(kernel)
     }
@@ -154,19 +168,81 @@ impl<F: FieldBuffer> PolynomialMatrix<F> {
     /// Each output row transposes to a column vector annihilated by `self`.
     ///
     /// The output has one row per kernel generator and `n` columns, where
-    /// `n` is the input column count; it is empty when the columns are
     /// independent. The generators reduce under `shifts`, which carries
-    /// one entry per kernel coordinate (`n` entries).
+    /// one entry per kernel coordinate (`n` entries). A full-rank 2-by-3
+    /// input has a one-dimensional kernel, returned as the signed 2-by-2
+    /// minors of its rows divided by their common gcd.
     ///
     /// # Errors
     ///
-    /// Returns the same errors as [`PolynomialMatrix::left_kernel_weak_popov`].
+    /// Returns [`MatrixError::ShiftCount`] when `shifts` does not hold
+    /// exactly one entry per input column, plus the same errors as
+    /// [`PolynomialMatrix::left_kernel_weak_popov`].
     pub fn right_kernel_weak_popov(
         &self,
         shifts: &[usize],
     ) -> Result<PolynomialMatrix<F>, MatrixError> {
-        let transposed = self.transposed()?;
-        transposed.left_kernel_weak_popov(shifts)
+        let (rows, columns) = self.shape();
+        if shifts.len() != columns {
+            return Err(MatrixError::ShiftCount {
+                columns,
+                shifts: shifts.len(),
+            });
+        }
+        if (rows, columns) == (2, 3) {
+            let at = |row, column| self.at(row, column);
+            let mut scratch = PolynomialScratch::default();
+            let mut minors = [
+                minor_2x2(at(0, 1), at(0, 2), at(1, 1), at(1, 2), &mut scratch)?,
+                minor_2x2(at(0, 2), at(0, 0), at(1, 2), at(1, 0), &mut scratch)?,
+                minor_2x2(at(0, 0), at(0, 1), at(1, 0), at(1, 1), &mut scratch)?,
+            ];
+            if minors.iter().any(|minor| !minor.is_zero()) {
+                // The minors span the one-dimensional kernel of a
+                // full-rank input and generate a primitive basis once
+                // their common gcd is divided out.
+                if !minors.iter().any(|minor| minor.degree() == Some(0)) {
+                    let mut common = Polynomial::zero();
+                    for minor in minors.iter().filter(|minor| !minor.is_zero()) {
+                        common = if common.is_zero() {
+                            minor.clone()
+                        } else {
+                            common.gcd(minor).map_err(MatrixError::Polynomial)?
+                        };
+                        if common.degree() == Some(0) {
+                            break;
+                        }
+                    }
+                    if common.degree().is_some_and(|degree| degree > 0) {
+                        for minor in minors.iter_mut().filter(|minor| !minor.is_zero()) {
+                            minor
+                                .div_rem_into(
+                                    &common,
+                                    &mut scratch.quotient,
+                                    &mut scratch.remainder,
+                                )
+                                .map_err(MatrixError::from_nonzero_divisor)?;
+                            debug_assert!(
+                                scratch.remainder.is_zero(),
+                                "gcd divides each minor exactly"
+                            );
+                            core::mem::swap(minor, &mut scratch.quotient);
+                        }
+                    }
+                }
+                for (minor, &shift) in minors.iter().zip(shifts.iter()) {
+                    let Some(degree) = minor.degree() else {
+                        continue;
+                    };
+                    degree.checked_add(shift).ok_or(MatrixError::Reduction(
+                        crate::ReduceError::DegreeOverflow { degree, shift },
+                    ))?;
+                }
+                let [k0, k1, k2] = minors;
+                return PolynomialMatrix::from_entries(1, columns, alloc::vec![k0, k1, k2]);
+            }
+        }
+        self.transposed()?.into_left_kernel_weak_popov(shifts)
     }
 
     /// Returns polynomial quotients with `sum_i quotients[i] * self[i] ==

@@ -124,18 +124,18 @@ Entries are normalized `poly-ring` polynomials in row-major order; the shape
 retains empty rows and trailing zero columns independently of normalization,
 and borrowed access does not expose mutable aliases.
 
-The crate root declares `#![forbid(unsafe_code)]`; safe memory access is not
-a constant-time guarantee, because reduction is data-dependent and field
-arithmetic inherits the variable-time behavior of `fgf`. Secret material
-requires a separate audit.
+The crate root declares `#![forbid(unsafe_code)]` (see
+[UNSAFE.md](https://github.com/nanithefkuc/polymat/blob/main/UNSAFE.md) for the
+test-only allocation counters); safe memory access is not a constant-time
+guarantee, because reduction is data-dependent and field arithmetic inherits
+the variable-time behavior of `fgf`. Secret material requires a separate audit.
 
 ## Performance
 
-[BENCHMARKS.md](BENCHMARKS.md) records public-operation measurements,
-environment, and reproduction requirements. The `basis` target covers module
-operations; `just bench-flint-comp` interleaves the self suite with a
-dev-only system-FLINT comparison.
+[BENCHMARKS.md](https://github.com/nanithefkuc/polymat/blob/main/BENCHMARKS.md)
+records public-operation measurements, environment, and reproduction
+requirements.
 
 ## License
 
-MIT — see [LICENSE](LICENSE).
+MIT — see [LICENSE](https://github.com/nanithefkuc/polymat/blob/main/LICENSE).

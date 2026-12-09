@@ -105,18 +105,18 @@ median-of-five-round medians in microseconds:
 
 ## Reproduction
 
-Run the pinned FLINT comparison from the crate root with `FEC_GOLDEN_CORE`
+Run the pinned FLINT comparison from the crate root with `ETALE_CORE`
 set to the host's isolated CPU:
 
 ```sh
-FEC_GOLDEN_CORE=<cpu> just bench-flint-comp
+just bench flint-comp
 ```
 
 The build requires system FLINT discoverable through pkg-config and fails
 loudly when it is absent. The self suite runs through `basis`:
 
 ```sh
-FEC_GOLDEN_CORE=<cpu> just bench basis
+just bench compare basis
 ```
 
 Every reproduction record includes the source revision, resolved dependencies,

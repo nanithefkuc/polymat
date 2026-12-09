@@ -10,6 +10,10 @@ records holding decisions and migration notes.
 
 ### Changed
 
+- Faster small determinants: division-free expansion for `n <= 4` and a
+  leaner Bareiss elimination for larger matrices.
+- Faster full-rank `2x3` right kernels via a primitive 2x2-minor fast path;
+  results and error contracts are unchanged.
 - Pin `fgf = "=4.3.2"` and `poly-ring = "=2.1.2"`. Consumers with direct
   dependencies on `fgf` or `poly-ring` must match those pins.
 

@@ -422,11 +422,11 @@ fn signed_empty_slice_reduces_zero_column_shapes() {
 fn single_row_reduction_checks_shifts_and_reports_overflow() {
     // One row has no pair of leading positions to collide, so reduction
     // only checks the shifted degrees; a zero entry carries no degree.
-    let mut single = matrix(1, 2, alloc::vec![poly_b(&[b(1), b(1)]), Polynomial::zero()]);
+    let mut single = mat!(Gf8B, 1, 2, [1 1], []);
     single.reduce_weak_popov(&[0, usize::MAX]).unwrap();
     assert_eq!(
         single.row(0).unwrap(),
-        alloc::vec![poly_b(&[b(1), b(1)]), Polynomial::zero()].as_slice()
+        alloc::vec![poly!(Gf8B [1 1]), Polynomial::zero()].as_slice()
     );
     let transform = single.reduce_weak_popov_tracked(&[0, usize::MAX]).unwrap();
     assert_eq!(transform.shape(), (1, 1));
@@ -452,7 +452,7 @@ fn single_row_reduction_checks_shifts_and_reports_overflow() {
     );
     assert_eq!(
         single.row(0).unwrap(),
-        alloc::vec![poly_b(&[b(1), b(1)]), Polynomial::zero()].as_slice()
+        alloc::vec![poly!(Gf8B [1 1]), Polynomial::zero()].as_slice()
     );
 }
 extern crate alloc;

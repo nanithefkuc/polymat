@@ -491,28 +491,13 @@ fn kernel_shifts_index_kernel_coordinates() {
 fn right_kernel_2x3_full_rank_returns_coprime_minors() {
     // Rows (1, x, 0) and (0, 1, 1+x): the signed minors are coprime, so
     // the kernel is their cross product (x + x^2, 1+x, 1).
-    let basis = matrix(
-        2,
-        3,
-        alloc::vec![
-            poly(&[b(1)]),
-            poly(&[b(0), b(1)]),
-            Polynomial::zero(),
-            Polynomial::zero(),
-            poly(&[b(1)]),
-            poly(&[b(1), b(1)]),
-        ],
-    );
+    let basis = mat!(Gf8B, 2, 3, [1], [0 1], [], [], [1], [1 1]);
     assert_eq!(basis.rank_weak_popov(&[0, 0, 0]).unwrap(), 2);
     let kernel = basis.right_kernel_weak_popov(&[0, 0, 0]).unwrap();
     assert_eq!(kernel.shape(), (1, 3));
-    let expected = alloc::vec![
-        poly(&[b(0), b(1), b(1)]),
-        poly(&[b(1), b(1)]),
-        poly(&[b(1)]),
-    ];
+    let expected = alloc::vec![poly!(Gf8B [0 1 1]), poly!(Gf8B [1 1]), poly!(Gf8B[1]),];
     assert_eq!(kernel.row(0).unwrap(), expected.as_slice());
-    let product = mul_matrix(&basis, &kernel.transposed().unwrap());
+    let product = mul(&basis, &kernel.transposed().unwrap());
     for row in 0..2 {
         assert!(product.entry(row, 0).unwrap().is_zero());
     }
@@ -526,54 +511,19 @@ fn right_kernel_2x3_full_rank_returns_coprime_minors() {
 fn right_kernel_2x3_divides_out_a_common_minors_factor() {
     // Rows (x^2, x, 0) and (0, x^2, x) have minors sharing x^2 in both
     // characteristics; the primitive generator is (1, ±x, x^2).
-    let binary = matrix(
-        2,
-        3,
-        alloc::vec![
-            poly(&[b(0), b(0), b(1)]),
-            poly(&[b(0), b(1)]),
-            Polynomial::zero(),
-            Polynomial::zero(),
-            poly(&[b(0), b(0), b(1)]),
-            poly(&[b(0), b(1)]),
-        ],
-    );
+    let binary = mat!(Gf8B, 2, 3, [0 0 1], [0 1], [], [], [0 0 1], [0 1]);
     let kernel = binary.right_kernel_weak_popov(&[0, 0, 0]).unwrap();
     assert_eq!(kernel.shape(), (1, 3));
     assert_eq!(
         kernel.row(0).unwrap(),
-        alloc::vec![
-            poly(&[b(1)]),
-            poly(&[b(0), b(1)]),
-            poly(&[b(0), b(0), b(1)]),
-        ]
-        .as_slice()
+        alloc::vec![poly!(Gf8B[1]), poly!(Gf8B [0 1]), poly!(Gf8B [0 0 1]),].as_slice()
     );
 
-    use fgf::prime::Mersenne31;
-    fn q(value: u32) -> Elem<Mersenne31> {
-        Elem::<Mersenne31>::from_raw(value)
-    }
-    fn qpoly(coefficients: &[Elem<Mersenne31>]) -> Polynomial<Mersenne31> {
-        Polynomial::from_coefficients(coefficients).unwrap()
-    }
-    let odd = PolynomialMatrix::from_entries(
-        2,
-        3,
-        alloc::vec![
-            qpoly(&[q(0), q(0), q(1)]),
-            qpoly(&[q(0), q(1)]),
-            Polynomial::zero(),
-            Polynomial::zero(),
-            qpoly(&[q(0), q(0), q(1)]),
-            qpoly(&[q(0), q(1)]),
-        ],
-    )
-    .unwrap();
+    let odd = mat!(Mersenne31, 2, 3, [0 0 1], [0 1], [], [], [0 0 1], [0 1]);
     let kernel = odd.right_kernel_weak_popov(&[0, 0, 0]).unwrap();
-    let mut minus_x = qpoly(&[q(0), q(1)]);
-    minus_x.scale_assign(q(1).neg());
-    let expected = alloc::vec![qpoly(&[q(1)]), minus_x, qpoly(&[q(0), q(0), q(1)]),];
+    let mut minus_x = poly!(Mersenne31 [0 1]);
+    minus_x.scale_assign(fgf::Elem::<Mersenne31>::from_raw(1).neg());
+    let expected = alloc::vec![poly!(Mersenne31[1]), minus_x, poly!(Mersenne31 [0 0 1]),];
     assert_eq!(kernel.row(0).unwrap(), expected.as_slice());
     let mut product = PolynomialMatrix::zeros(2, 1).unwrap();
     odd.mul_into(&kernel.transposed().unwrap(), &mut product)
@@ -584,22 +534,11 @@ fn right_kernel_2x3_divides_out_a_common_minors_factor() {
 
     // Only the last coordinate is free when the first two columns are
     // independent units and polynomials.
-    let diagonal = matrix(
-        2,
-        3,
-        alloc::vec![
-            poly(&[b(0), b(1)]),
-            Polynomial::zero(),
-            Polynomial::zero(),
-            Polynomial::zero(),
-            poly(&[b(1)]),
-            Polynomial::zero(),
-        ],
-    );
+    let diagonal = mat!(Gf8B, 2, 3, [0 1], [], [], [], [1], []);
     let kernel = diagonal.right_kernel_weak_popov(&[0, 0, 0]).unwrap();
     assert_eq!(
         kernel.row(0).unwrap(),
-        alloc::vec![Polynomial::zero(), Polynomial::zero(), poly(&[b(1)])].as_slice()
+        alloc::vec![Polynomial::zero(), Polynomial::zero(), poly!(Gf8B[1])].as_slice()
     );
 }
 
@@ -607,30 +546,19 @@ fn right_kernel_2x3_divides_out_a_common_minors_factor() {
 fn right_kernel_2x3_rank_deficient_input_reduces_the_general_way() {
     // The second row is x times the first: rank one leaves a two-row
     // kernel, and the zero matrix leaves three generators.
-    let rank_one = matrix(
-        2,
-        3,
-        alloc::vec![
-            poly(&[b(1)]),
-            poly(&[b(0), b(1)]),
-            Polynomial::zero(),
-            poly(&[b(0), b(1)]),
-            poly(&[b(0), b(0), b(1)]),
-            Polynomial::zero(),
-        ],
-    );
+    let rank_one = mat!(Gf8B, 2, 3, [1], [0 1], [], [0 1], [0 0 1], []);
     for shifts in [&[0, 0, 0], &[3, 1, 2]] {
         let kernel = rank_one.right_kernel_weak_popov(shifts).unwrap();
         assert_eq!(kernel.shape(), (2, 3));
         assert!(kernel.is_weak_popov(shifts));
-        let product = mul_matrix(&rank_one, &kernel.transposed().unwrap());
+        let product = mul(&rank_one, &kernel.transposed().unwrap());
         for row in 0..2 {
             for column in 0..2 {
                 assert!(product.entry(row, column).unwrap().is_zero());
             }
         }
     }
-    let zero = matrix(2, 3, alloc::vec![Polynomial::zero(); 6]);
+    let zero = PolynomialMatrix::<Gf8B>::zeros(2, 3).unwrap();
     let kernel = zero.right_kernel_weak_popov(&[0, 0, 0]).unwrap();
     assert_eq!(kernel.shape(), (3, 3));
     assert!(kernel.is_weak_popov(&[0, 0, 0]));
@@ -645,18 +573,7 @@ fn right_kernel_2x3_rank_deficient_input_reduces_the_general_way() {
             shifts: 2
         }
     );
-    let full_rank = matrix(
-        2,
-        3,
-        alloc::vec![
-            poly(&[b(1)]),
-            poly(&[b(0), b(1)]),
-            Polynomial::zero(),
-            Polynomial::zero(),
-            poly(&[b(1)]),
-            poly(&[b(1), b(1)]),
-        ],
-    );
+    let full_rank = mat!(Gf8B, 2, 3, [1], [0 1], [], [], [1], [1 1]);
     let error = full_rank
         .right_kernel_weak_popov(&[usize::MAX, 0, 0])
         .unwrap_err();

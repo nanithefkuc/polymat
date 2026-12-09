@@ -6,6 +6,13 @@ records holding decisions and migration notes.
 
 ## [Unreleased]
 
+## [1.0.2] - 2026-12-09
+
+### Changed
+
+- Pin `fgf = "=4.3.2"` and `poly-ring = "=2.1.2"`. Consumers with direct
+  dependencies on `fgf` or `poly-ring` must match those pins.
+
 ## [1.0.1] - 2026-12-04
 
 ### Changed

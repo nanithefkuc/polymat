@@ -1,6 +1,6 @@
 mod fields;
 
-use fgf::Elem;
+use fgf::FieldBuffer;
 use fgf::prime::Mersenne31;
 use fields::Gf8B;
 use poly_ring::poly::Polynomial;
@@ -8,26 +8,37 @@ use polymat::PolynomialMatrix;
 #[cfg(feature = "internals")]
 use polymat::internals::minor_gcd;
 
-type B = Elem<Gf8B>;
-type P = Elem<Mersenne31>;
-
-fn b(value: u8) -> B {
-    Elem::<Gf8B>::from_raw(value)
+fn b(value: u8) -> fgf::Elem<Gf8B> {
+    fgf::Elem::<Gf8B>::from_raw(value)
 }
 
-fn p(value: u32) -> P {
-    Elem::<Mersenne31>::from_raw(value)
+/// Builds one polynomial from raw field words, low-to-high degree; an
+/// empty list is the zero polynomial.
+macro_rules! poly {
+    ($field:ty [$($coefficients:expr)*]) => {{
+        let coefficients: Vec<fgf::Elem<$field>> =
+            vec![$(fgf::Elem::<$field>::from_raw($coefficients)),*];
+        if coefficients.is_empty() {
+            poly_ring::poly::Polynomial::zero()
+        } else {
+            poly_ring::poly::Polynomial::from_coefficients(&coefficients).unwrap()
+        }
+    }};
 }
 
-fn poly_b(coefficients: &[B]) -> Polynomial<Gf8B> {
-    Polynomial::from_coefficients(coefficients).unwrap()
+/// Builds a polynomial matrix from row-major raw field words.
+macro_rules! mat {
+    ($field:ty, $rows:expr, $columns:expr, $([$($coefficients:expr)*]),* $(,)?) => {
+        polymat::PolynomialMatrix::from_entries(
+            $rows,
+            $columns,
+            vec![$(poly!($field [$($coefficients)*])),*],
+        )
+        .unwrap()
+    };
 }
 
-fn poly_p(coefficients: &[P]) -> Polynomial<Mersenne31> {
-    Polynomial::from_coefficients(coefficients).unwrap()
-}
-
-fn mul<F: fgf::FieldBuffer>(
+fn mul<F: FieldBuffer>(
     left: &PolynomialMatrix<F>,
     right: &PolynomialMatrix<F>,
 ) -> PolynomialMatrix<F> {
@@ -40,19 +51,7 @@ fn mul<F: fgf::FieldBuffer>(
 
 #[test]
 fn hermite_form_holds_witness_and_shape() {
-    let input = PolynomialMatrix::from_entries(
-        2,
-        3,
-        alloc::vec![
-            poly_b(&[b(1), b(1)]),
-            poly_b(&[b(1)]),
-            poly_b(&[b(0), b(1)]),
-            poly_b(&[b(1), b(0), b(1)]),
-            poly_b(&[b(2)]),
-            poly_b(&[b(1), b(1)]),
-        ],
-    )
-    .unwrap();
+    let input = mat!(Gf8B, 2, 3, [1 1], [1], [0 1], [1 0 1], [2], [1 1]);
     let hermite = input.hermite_form().unwrap();
     let product = mul(&hermite.witness, &input);
     assert_eq!(product, hermite.form);
@@ -86,17 +85,7 @@ fn hermite_form_holds_witness_and_shape() {
         }
     }
     // Rank-deficient input pads zero rows last.
-    let dependent = PolynomialMatrix::from_entries(
-        2,
-        2,
-        alloc::vec![
-            poly_b(&[b(1), b(1)]),
-            poly_b(&[b(1)]),
-            poly_b(&[b(1), b(1)]),
-            poly_b(&[b(1)]),
-        ],
-    )
-    .unwrap();
+    let dependent = mat!(Gf8B, 2, 2, [1 1], [1], [1 1], [1]);
     let hermite = dependent.hermite_form().unwrap();
     assert_eq!(mul(&hermite.witness, &dependent), hermite.form);
     assert!(
@@ -106,17 +95,7 @@ fn hermite_form_holds_witness_and_shape() {
 
 #[test]
 fn smith_form_holds_divisibility_and_witnesses() {
-    let input = PolynomialMatrix::from_entries(
-        2,
-        2,
-        alloc::vec![
-            poly_b(&[b(1), b(1)]),
-            poly_b(&[b(0), b(1)]),
-            poly_b(&[b(1)]),
-            poly_b(&[b(1), b(0), b(1)]),
-        ],
-    )
-    .unwrap();
+    let input = mat!(Gf8B, 2, 2, [1 1], [0 1], [1], [1 0 1]);
     let smith = input.smith_form().unwrap();
     let product = mul(&mul(&smith.left, &input), &smith.right);
     assert_eq!(product, smith.form);
@@ -132,19 +111,7 @@ fn smith_form_holds_divisibility_and_witnesses() {
         assert!(remainder.is_zero());
     }
     // Rectangular input keeps its shape.
-    let wide = PolynomialMatrix::from_entries(
-        2,
-        3,
-        alloc::vec![
-            poly_b(&[b(1), b(1)]),
-            poly_b(&[b(1)]),
-            poly_b(&[b(0), b(1)]),
-            poly_b(&[b(1)]),
-            poly_b(&[b(2)]),
-            poly_b(&[b(3), b(1)]),
-        ],
-    )
-    .unwrap();
+    let wide = mat!(Gf8B, 2, 3, [1 1], [1], [0 1], [1], [2], [3 1]);
     let smith = wide.smith_form().unwrap();
     assert_eq!(smith.form.shape(), (2, 3));
     assert_eq!(mul(&mul(&smith.left, &wide), &smith.right), smith.form);
@@ -155,17 +122,7 @@ fn smith_form_holds_divisibility_and_witnesses() {
 fn smith_minors_match_determinantal_divisors() {
     // Diagonal diag(x, x(1+x)): invariant factors x | x(1+x); 1-minors gcd
     // is x, 2-minors gcd is x^2(1+x).
-    let input = PolynomialMatrix::from_entries(
-        2,
-        2,
-        alloc::vec![
-            poly_b(&[b(0), b(1)]),
-            Polynomial::zero(),
-            Polynomial::zero(),
-            poly_b(&[b(0), b(1), b(1)]),
-        ],
-    )
-    .unwrap();
+    let input = mat!(Gf8B, 2, 2, [0 1], [], [], [0 1 1]);
     let smith = input.smith_form().unwrap();
     let first = smith.form.entry(0, 0).unwrap().clone();
     let second = smith.form.entry(1, 1).unwrap().clone();
@@ -179,17 +136,7 @@ fn smith_minors_match_determinantal_divisors() {
 fn minor_gcd_oracle_lives_behind_internals() {
     // The determinantal-divisor check is an internal oracle: reachable via
     // the internals facade with the same values as the Smith factors.
-    let input = PolynomialMatrix::from_entries(
-        2,
-        2,
-        alloc::vec![
-            poly_b(&[b(0), b(1)]),
-            Polynomial::zero(),
-            Polynomial::zero(),
-            poly_b(&[b(0), b(1), b(1)]),
-        ],
-    )
-    .unwrap();
+    let input = mat!(Gf8B, 2, 2, [0 1], [], [], [0 1 1]);
     let smith = input.smith_form().unwrap();
     let first = smith.form.entry(0, 0).unwrap().clone();
     assert_eq!(minor_gcd(&input, 1).unwrap(), first.monic());
@@ -201,48 +148,16 @@ fn minor_gcd_oracle_lives_behind_internals() {
 fn hermite_euclidean_remainder_path_holds() {
     // Column entries sharing a non-trivial gcd force the Euclidean
     // remainder loop (not just exact elimination): gcd(x^2, 1+x) = 1.
-    let input = PolynomialMatrix::from_entries(
-        2,
-        2,
-        alloc::vec![
-            poly_b(&[b(0), b(0), b(1)]),
-            poly_b(&[b(1)]),
-            poly_b(&[b(1), b(1)]),
-            poly_b(&[b(0), b(1)]),
-        ],
-    )
-    .unwrap();
+    let input = mat!(Gf8B, 2, 2, [0 0 1], [1], [1 1], [0 1]);
     let hermite = input.hermite_form().unwrap();
     assert_eq!(mul(&hermite.witness, &input), hermite.form);
     assert!(hermite.form.entry(1, 0).unwrap().is_zero());
     // Odd-characteristic Hermite with a remainder step.
-    let odd = PolynomialMatrix::from_entries(
-        2,
-        2,
-        alloc::vec![
-            poly_p(&[p(0), p(0), p(1)]),
-            poly_p(&[p(1)]),
-            poly_p(&[p(1), p(1)]),
-            poly_p(&[p(0), p(1)]),
-        ],
-    )
-    .unwrap();
+    let odd = mat!(Mersenne31, 2, 2, [0 0 1], [1], [1 1], [0 1]);
     let hermite = odd.hermite_form().unwrap();
     assert_eq!(mul(&hermite.witness, &odd), hermite.form);
     // Empty-column selection skips fully-zero columns.
-    let sparse = PolynomialMatrix::from_entries(
-        2,
-        3,
-        alloc::vec![
-            Polynomial::zero(),
-            poly_b(&[b(1), b(1)]),
-            poly_b(&[b(1)]),
-            Polynomial::zero(),
-            poly_b(&[b(1)]),
-            poly_b(&[b(0), b(1)]),
-        ],
-    )
-    .unwrap();
+    let sparse = mat!(Gf8B, 2, 3, [], [1 1], [1], [], [1], [0 1]);
     let hermite = sparse.hermite_form().unwrap();
     assert_eq!(mul(&hermite.witness, &sparse), hermite.form);
 }
@@ -277,17 +192,7 @@ fn error_arms_reject_bad_geometry() {
     );
     #[cfg(feature = "internals")]
     {
-        let tiny = PolynomialMatrix::from_entries(
-            2,
-            2,
-            alloc::vec![
-                poly_b(&[b(1)]),
-                Polynomial::zero(),
-                Polynomial::zero(),
-                poly_b(&[b(1)]),
-            ],
-        )
-        .unwrap();
+        let tiny = mat!(Gf8B, 2, 2, [1], [], [], [1]);
         assert_eq!(
             minor_gcd(&tiny, 0).unwrap_err(),
             MatrixError::DimensionMismatch {
@@ -310,17 +215,7 @@ fn error_arms_reject_bad_geometry() {
     let smith = zero.smith_form().unwrap();
     assert_eq!(smith.form, zero);
     // Smith repair path: pivot needs submatrix divisibility work.
-    let repair = PolynomialMatrix::from_entries(
-        2,
-        2,
-        alloc::vec![
-            poly_b(&[b(0), b(1)]),
-            poly_b(&[b(1)]),
-            poly_b(&[b(1)]),
-            poly_b(&[b(0), b(1)]),
-        ],
-    )
-    .unwrap();
+    let repair = mat!(Gf8B, 2, 2, [0 1], [1], [1], [0 1]);
     let smith = repair.smith_form().unwrap();
     let product = mul(&mul(&smith.left, &repair), &smith.right);
     assert_eq!(product, smith.form);
@@ -336,32 +231,12 @@ fn error_arms_reject_bad_geometry() {
 fn smith_bezout_paths_reduce_pivot_degree() {
     // Pivot-row remainder: (0,1) = x+1 leaves remainder 1 under x^2,
     // forcing a column Bezout step that drops the pivot to degree 0.
-    let row_case = PolynomialMatrix::from_entries(
-        2,
-        2,
-        alloc::vec![
-            poly_b(&[b(0), b(0), b(1)]),
-            poly_b(&[b(1), b(1)]),
-            poly_b(&[b(0), b(1)]),
-            Polynomial::zero(),
-        ],
-    )
-    .unwrap();
+    let row_case = mat!(Gf8B, 2, 2, [0 0 1], [1 1], [0 1], []);
     let smith = row_case.smith_form().unwrap();
     assert_eq!(mul(&mul(&smith.left, &row_case), &smith.right), smith.form);
     // Pivot-column remainder below: (1,0) = x^2+1 leaves remainder 1
     // under x, forcing a row Bezout step.
-    let column_case = PolynomialMatrix::from_entries(
-        2,
-        2,
-        alloc::vec![
-            poly_b(&[b(0), b(1)]),
-            Polynomial::zero(),
-            poly_b(&[b(1), b(0), b(1)]),
-            poly_b(&[b(0), b(1)]),
-        ],
-    )
-    .unwrap();
+    let column_case = mat!(Gf8B, 2, 2, [0 1], [], [1 0 1], [0 1]);
     let smith = column_case.smith_form().unwrap();
     assert_eq!(
         mul(&mul(&smith.left, &column_case), &smith.right),
@@ -369,22 +244,7 @@ fn smith_bezout_paths_reduce_pivot_degree() {
     );
     // Submatrix witness: pivot row and column clear, but (1,2) is not
     // divisible by the pivot, forcing the fold-in repair path.
-    let witness_case = PolynomialMatrix::from_entries(
-        3,
-        3,
-        alloc::vec![
-            poly_b(&[b(0), b(1)]),
-            Polynomial::zero(),
-            Polynomial::zero(),
-            Polynomial::zero(),
-            poly_b(&[b(0), b(0), b(1)]),
-            poly_b(&[b(1), b(0), b(1)]),
-            Polynomial::zero(),
-            Polynomial::zero(),
-            poly_b(&[b(0), b(1)]),
-        ],
-    )
-    .unwrap();
+    let witness_case = mat!(Gf8B, 3, 3, [0 1], [], [], [], [0 0 1], [1 0 1], [], [], [0 1]);
     let smith = witness_case.smith_form().unwrap();
     assert_eq!(
         mul(&mul(&smith.left, &witness_case), &smith.right),
@@ -404,17 +264,7 @@ fn smith_bezout_witnesses_stay_unimodular() {
     // giving determinant (s*e + t*p)/g instead of one. On [[x, x+1],
     // [0, x]] the transformation changed the determinant; the diagonal
     // below is the true Smith form with unit witnesses.
-    let input = PolynomialMatrix::from_entries(
-        2,
-        2,
-        alloc::vec![
-            poly_b(&[b(0), b(1)]),
-            poly_b(&[b(1), b(1)]),
-            Polynomial::zero(),
-            poly_b(&[b(0), b(1)]),
-        ],
-    )
-    .unwrap();
+    let input = mat!(Gf8B, 2, 2, [0 1], [1 1], [], [0 1]);
     let smith = input.smith_form().unwrap();
     assert_eq!(mul(&mul(&smith.left, &input), &smith.right), smith.form);
     let left_det = smith.left.determinant().unwrap();
@@ -435,13 +285,13 @@ fn smith_bezout_nonzero_a_cofactor_preserves_rank_and_unimodularity() {
     // Regression: when Bezout cofactor `a` is nonzero (e.g. `a = 1` in char 2),
     // adding into `other` instead of overwriting it gives determinant `1 + a`
     // and produces a singular witness / rank drop.
-    let p_poly = poly_b(&[b(1), b(0), b(1)]); // x^2 + 1
-    let p_plus_x = poly_b(&[b(1), b(1), b(1)]); // x^2 + x + 1
+    let p_poly = poly!(Gf8B [1 0 1]); // x^2 + 1
+    let p_plus_x = poly!(Gf8B [1 1 1]); // x^2 + x + 1
     let p_squared = p_poly.multiply(&p_poly).unwrap();
     let square = PolynomialMatrix::from_entries(
         2,
         2,
-        alloc::vec![
+        vec![
             p_poly.clone(),
             p_plus_x.clone(),
             Polynomial::zero(),
@@ -452,7 +302,7 @@ fn smith_bezout_nonzero_a_cofactor_preserves_rank_and_unimodularity() {
     for matrix in [&square, &square.transposed().unwrap()] {
         let smith = matrix.smith_form().unwrap();
         assert_eq!(mul(&mul(&smith.left, matrix), &smith.right), smith.form);
-        assert_eq!(smith.form.entry(0, 0).unwrap(), &poly_b(&[b(1)]));
+        assert_eq!(smith.form.entry(0, 0).unwrap(), &poly!(Gf8B[1]));
         assert_eq!(smith.form.entry(1, 1).unwrap(), &p_squared);
         let left_det = smith.left.determinant().unwrap();
         let right_det = smith.right.determinant().unwrap();
@@ -461,38 +311,22 @@ fn smith_bezout_nonzero_a_cofactor_preserves_rank_and_unimodularity() {
     }
 
     // 1x2 and 2x1 binary counterexample: [[x^2, x^3 + x + 1]] has a = 1.
-    let row_vec = PolynomialMatrix::from_entries(
-        1,
-        2,
-        alloc::vec![
-            poly_b(&[b(0), b(0), b(1)]),
-            poly_b(&[b(1), b(1), b(0), b(1)]),
-        ],
-    )
-    .unwrap();
+    let row_vec = mat!(Gf8B, 1, 2, [0 0 1], [1 1 0 1]);
     for matrix in [&row_vec, &row_vec.transposed().unwrap()] {
         let smith = matrix.smith_form().unwrap();
         assert_eq!(mul(&mul(&smith.left, matrix), &smith.right), smith.form);
-        assert_eq!(smith.form.entry(0, 0).unwrap(), &poly_b(&[b(1)]));
+        assert_eq!(smith.form.entry(0, 0).unwrap(), &poly!(Gf8B[1]));
         assert_eq!(smith.left.determinant().unwrap().degree(), Some(0));
         assert_eq!(smith.right.determinant().unwrap().degree(), Some(0));
     }
 
     // Odd-characteristic (Mersenne31) case with non-constant cofactor `a`:
     // [[x^3, x^5 + x^2 + x + 1]] leaves remainder x^2 + x + 1.
-    let odd = PolynomialMatrix::from_entries(
-        1,
-        2,
-        alloc::vec![
-            poly_p(&[p(0), p(0), p(0), p(1)]),
-            poly_p(&[p(1), p(1), p(1), p(0), p(0), p(1)]),
-        ],
-    )
-    .unwrap();
+    let odd = mat!(Mersenne31, 1, 2, [0 0 0 1], [1 1 1 0 0 1]);
     for matrix in [&odd, &odd.transposed().unwrap()] {
         let smith = matrix.smith_form().unwrap();
         assert_eq!(mul(&mul(&smith.left, matrix), &smith.right), smith.form);
-        assert_eq!(smith.form.entry(0, 0).unwrap(), &poly_p(&[p(1)]));
+        assert_eq!(smith.form.entry(0, 0).unwrap(), &poly!(Mersenne31[1]));
         assert_eq!(smith.left.determinant().unwrap().degree(), Some(0));
         assert_eq!(smith.right.determinant().unwrap().degree(), Some(0));
     }
@@ -501,17 +335,7 @@ fn smith_bezout_nonzero_a_cofactor_preserves_rank_and_unimodularity() {
 #[test]
 fn polynomial_inverse_holds_both_orders() {
     // Unimodular [[1+x, x],[x, 1+x+x^2]]... use elementary [[1, x],[0, 1]] with inverse [[1, x],[0, 1]] in char 2.
-    let unitriangular = PolynomialMatrix::from_entries(
-        2,
-        2,
-        alloc::vec![
-            poly_b(&[b(1)]),
-            poly_b(&[b(0), b(1)]),
-            Polynomial::zero(),
-            poly_b(&[b(1)]),
-        ],
-    )
-    .unwrap();
+    let unitriangular = mat!(Gf8B, 2, 2, [1], [0 1], [], [1]);
     let inverse = unitriangular
         .polynomial_inverse()
         .unwrap()
@@ -525,17 +349,7 @@ fn polynomial_inverse_holds_both_orders() {
         PolynomialMatrix::identity(2).unwrap()
     );
     // Nonconstant determinant is not invertible.
-    let nonunit = PolynomialMatrix::from_entries(
-        2,
-        2,
-        alloc::vec![
-            poly_b(&[b(0), b(1)]),
-            Polynomial::zero(),
-            Polynomial::zero(),
-            poly_b(&[b(1)]),
-        ],
-    )
-    .unwrap();
+    let nonunit = mat!(Gf8B, 2, 2, [0 1], [], [], [1]);
     assert_eq!(nonunit.polynomial_inverse().unwrap(), None);
     // Non-square rejected.
     assert!(
@@ -545,5 +359,3 @@ fn polynomial_inverse_holds_both_orders() {
             .is_err()
     );
 }
-
-extern crate alloc;

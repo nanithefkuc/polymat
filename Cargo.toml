@@ -1,13 +1,12 @@
 [package]
 name = "polymat"
-version = "1.0.1"
+version = "1.0.2"
 edition = "2024"
 rust-version = "1.93"
 license = "MIT"
 description = "Matrices and modules over univariate polynomial rings over finite fields."
 repository = "https://github.com/nanithefkuc/polymat"
 readme = "README.md"
-homepage = "https://github.com/nanithefkuc/polymat"
 keywords = ["finite-field", "polynomial", "matrix", "popov", "no-std"]
 categories = ["algorithms", "mathematics", "no-std"]
 # Intentional package allowlist: the library source, the declared bench and
@@ -32,8 +31,8 @@ simd = ["std", "fgf/simd"]
 internals = []
 
 [dependencies]
-fgf = { version = "=4.3.0", default-features = false }
-poly-ring = { version = "=2.1.1", default-features = false }
+fgf = { version = "=4.3.2", default-features = false }
+poly-ring = { version = "=2.1.2", default-features = false }
 
 [package.metadata.docs.rs]
 all-features = true

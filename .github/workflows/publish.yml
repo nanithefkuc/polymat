@@ -89,7 +89,7 @@ jobs:
       - name: Verify package and publish dry-run
         run: |
           just validate package
-          just validate publish-dry
+          cargo publish --dry-run --locked
 
   publish:
     name: publish to crates.io

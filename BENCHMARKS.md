@@ -116,7 +116,7 @@ The build requires system FLINT discoverable through pkg-config and fails
 loudly when it is absent. The self suite runs through `basis`:
 
 ```sh
-just bench compare basis
+taskset -c "$ETALE_CORE" cargo bench --all-features --bench basis
 ```
 
 Every reproduction record includes the source revision, resolved dependencies,

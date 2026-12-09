@@ -11,8 +11,8 @@ or implementation log.
 pointer only: it takes no direct commits and only fast-forwards onto a released
 commit. `v1` is the 1.x development line, where fixes, enhancements, and
 releases for the current major integrate. Target all 1.x pull requests at `v1`.
-A 1.x release lands on `v1`, tags the release commit, and fast-forwards `main`
-onto it.
+A 1.x release lands on `v1`, fast-forwards `main` onto it, waits for `main`
+push CI to pass, and tags the release commit.
 
 ## Pull requests and validation
 

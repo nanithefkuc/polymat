@@ -14,8 +14,8 @@ description = "In-process comparison between polymat and FLINT over prime-field 
 
 [dependencies]
 polymat = { path = "../.." }
-fgf = { version = "=4.2.1" }
-poly-ring = { version = "=2.1.0", default-features = false }
+fgf = { version = "=4.3.2" }
+poly-ring = { version = "=2.1.2", default-features = false }
 flint3-sys = { version = "3.6.1", features = ["use-system-libs"] }
 
 [[bin]]

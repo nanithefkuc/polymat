@@ -1,4 +1,4 @@
-mod fields;
+use crate::fields;
 
 use fgf::Elem;
 use fgf::prime::Mersenne31;

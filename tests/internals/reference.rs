@@ -1,7 +1,5 @@
-#![cfg(feature = "internals")]
-
-mod common;
-mod fields;
+use crate::common;
+use crate::fields;
 
 use fgf::Elem;
 use fgf::prime::Mersenne31;

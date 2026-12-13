@@ -1,6 +1,6 @@
-mod fields;
+use crate::fields;
 
-mod common;
+use crate::common;
 
 use fgf::prime::Mersenne31;
 use fgf::{Elem, FieldBuffer};

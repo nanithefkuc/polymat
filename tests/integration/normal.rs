@@ -1,4 +1,4 @@
-mod fields;
+use crate::fields;
 
 use fgf::FieldBuffer;
 use fgf::prime::Mersenne31;

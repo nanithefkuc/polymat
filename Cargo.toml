@@ -38,17 +38,19 @@ poly-ring = { version = "=2.1.2", default-features = false }
 all-features = true
 rustdoc-args = ["--cfg", "docsrs"]
 
+[profile.test]
+opt-level = 1
+lto = "off"
+debug = "line-tables-only"
+
 [profile.profiling]
 inherits = "release"
 debug = "full"
 strip = "none"
 
 [[test]]
-name = "normal_oracle"
-required-features = ["internals"]
-
-[[test]]
-name = "slab"
+name = "internals"
+path = "tests/internals/main.rs"
 required-features = ["internals"]
 
 [[test]]

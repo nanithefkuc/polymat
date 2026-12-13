@@ -6,7 +6,7 @@
 //! widths. Tracked runs additionally check the witness contract
 //! `U * A == R` and unimodularity of `U`.
 
-mod fields;
+use crate::fields;
 
 use fgf::prime::{Goldilocks, Mersenne31};
 use fgf::{Elem, FieldBuffer, FieldElem};

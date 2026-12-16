@@ -6,7 +6,11 @@ use std::sync::atomic::{AtomicUsize, Ordering};
 
 use fgf::Elem;
 use fields::Gf8B;
-use polymat::{ReduceError, WeakPopovRow, WeakPopovScratch, weak_popov_scratch};
+use poly_ring::poly::Polynomial;
+use polymat::{
+    PolynomialMatrix, ReduceError, ReductionWorkspace, WeakPopovRow, WeakPopovScratch,
+    weak_popov_scratch,
+};
 
 struct CountingAllocator;
 
@@ -128,4 +132,52 @@ fn warmed_schedule_reduces_without_allocating() {
     assert_eq!(scratch.retained_bytes(), retained_bytes);
 
     assert_eq!(allocations, 0);
+
+    // Steady-state zero-alloc check for ReductionWorkspace, reduce_weak_popov_scratch
+    // (both unreduced and already-weak-Popov inputs), assign_entry, and clear_entries.
+    let poly_from = |bytes: &[u8]| -> Polynomial<Gf8B> {
+        let elems: Vec<_> = bytes.iter().map(|&v| Elem::<Gf8B>::from_raw(v)).collect();
+        Polynomial::from_coefficients(&elems).unwrap()
+    };
+    let mut mat = PolynomialMatrix::<Gf8B>::zeros(3, 3).unwrap();
+    for r in 0..3 {
+        for c in 0..3 {
+            mat.assign_entry(r, c, &poly_from(&[1, 1, 1, 1, 1, 1, 1, 1]))
+                .unwrap();
+        }
+    }
+    let mut mat_ws = ReductionWorkspace::<Gf8B>::with_initial_width(8);
+    mat.reduce_weak_popov_scratch(&[1, 0, 0], &mut mat_ws)
+        .unwrap();
+    mat.clear_entries();
+    let sample = [
+        poly_from(&[1, 2, 1, 3]),
+        poly_from(&[0, 1]),
+        poly_from(&[4]),
+        poly_from(&[2, 1, 1, 3]),
+        poly_from(&[1, 1]),
+        poly_from(&[2]),
+        poly_from(&[5, 0, 2]),
+        poly_from(&[0, 2]),
+        poly_from(&[1, 1]),
+    ];
+    let mut expected = PolynomialMatrix::<Gf8B>::zeros(3, 3).unwrap();
+    for (idx, p) in sample.iter().enumerate() {
+        expected.assign_entry(idx / 3, idx % 3, p).unwrap();
+    }
+    expected.reduce_weak_popov(&[1, 0, 0]).unwrap();
+
+    let mat_before = ALLOCATIONS.load(Ordering::SeqCst);
+    mat.clear_entries();
+    for (idx, p) in sample.iter().enumerate() {
+        mat.assign_entry(idx / 3, idx % 3, p).unwrap();
+    }
+    mat.reduce_weak_popov_scratch(black_box(&[1, 0, 0]), black_box(&mut mat_ws))
+        .unwrap();
+    // Second call tests the already-weak-Popov fast input without allocating.
+    mat.reduce_weak_popov_scratch(black_box(&[1, 0, 0]), black_box(&mut mat_ws))
+        .unwrap();
+    let mat_allocs = ALLOCATIONS.load(Ordering::SeqCst) - mat_before;
+    assert_eq!(mat, expected);
+    assert_eq!(mat_allocs, 0);
 }

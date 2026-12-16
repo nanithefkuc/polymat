@@ -11,6 +11,7 @@ use alloc::vec::Vec;
 use core::fmt;
 
 use crate::ReduceError;
+use crate::reduction::ReductionWorkspace;
 use fgf::{Elem, FieldBuffer};
 use poly_ring::poly::Polynomial;
 use poly_ring::{AllocationError, RemainderError};
@@ -301,6 +302,33 @@ impl<F: FieldBuffer> PolynomialMatrix<F> {
         Ok(())
     }
 
+    /// Copies `value` into the entry at `(row, column)`, reusing existing entry
+    /// buffer capacity when sufficient.
+    ///
+    /// # Errors
+    ///
+    /// Returns [`MatrixError::IndexOutOfBounds`] when `(row, column)` is out of
+    /// bounds, or [`MatrixError::Polynomial`] when widening the entry buffer
+    /// fails.
+    pub fn assign_entry(
+        &mut self,
+        row: usize,
+        column: usize,
+        value: &Polynomial<F>,
+    ) -> Result<(), MatrixError> {
+        let index = self.checked_index(row, column)?;
+        self.entries[index].assign_packed(value.as_packed())?;
+        Ok(())
+    }
+
+    /// Sets every matrix entry to the zero polynomial while preserving retained
+    /// entry buffer capacities.
+    pub fn clear_entries(&mut self) {
+        for entry in &mut self.entries {
+            entry.set_zero();
+        }
+    }
+
     /// Consumes the matrix into its shape and row-major entries.
     ///
     /// The pair round-trips [`PolynomialMatrix::from_entries`]: the entry
@@ -540,6 +568,25 @@ impl<F: FieldBuffer> PolynomialMatrix<F> {
             return Ok(());
         }
         crate::reduction::slab::reduce_weak_popov_slab(self, shifts)
+    }
+
+    /// Reduces the rows to shifted weak Popov form reusing caller-owned
+    /// `workspace` storage.
+    ///
+    /// Runs directly through the retained reduction slab without allocating a
+    /// pre-scan buffer, so steady-state replays (including already-weak-Popov
+    /// inputs) allocate no heap memory once `workspace` and entry buffers are
+    /// warmed.
+    ///
+    /// # Errors
+    ///
+    /// Returns the same errors as [`PolynomialMatrix::reduce_weak_popov`].
+    pub fn reduce_weak_popov_scratch(
+        &mut self,
+        shifts: &[usize],
+        workspace: &mut ReductionWorkspace<F>,
+    ) -> Result<(), MatrixError> {
+        crate::reduction::slab::reduce_weak_popov_slab_scratch(self, shifts, &mut workspace.inner)
     }
 
     /// Reduces the rows with an explicit unimodular transformation witness.

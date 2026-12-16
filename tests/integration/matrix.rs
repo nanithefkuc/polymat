@@ -3,7 +3,7 @@ use crate::fields;
 use fgf::prime::Mersenne31;
 use fields::Gf8B;
 use poly_ring::poly::Polynomial;
-use polymat::{MatrixError, PolynomialMatrix, ShiftPreparation};
+use polymat::{MatrixError, PolynomialMatrix, ReductionWorkspace, ShiftPreparation};
 
 fn p(value: u32) -> fgf::Elem<Mersenne31> {
     fgf::Elem::<Mersenne31>::from_raw(value)
@@ -453,6 +453,90 @@ fn single_row_reduction_checks_shifts_and_reports_overflow() {
     assert_eq!(
         single.row(0).unwrap(),
         alloc::vec![poly!(Gf8B [1 1]), Polynomial::zero()].as_slice()
+    );
+}
+
+#[test]
+fn reduction_workspace_and_in_place_entry_mutations_match_reference() {
+    let mut workspace = ReductionWorkspace::<Gf8B>::default();
+    assert_eq!(workspace.retained_bytes(), 0);
+    let sized = ReductionWorkspace::<Gf8B>::with_initial_width(8);
+    assert_eq!(sized.retained_bytes(), 0);
+
+    let mut matrix = mat!(
+        Gf8B,
+        3,
+        2,
+        [1 0 1 1], [1],
+        [1 1],    [2 1],
+        [0 1],    [3]
+    );
+    let mut reference = matrix.clone();
+    matrix
+        .reduce_weak_popov_scratch(&[2, 0], &mut workspace)
+        .unwrap();
+    reference.reduce_weak_popov(&[2, 0]).unwrap();
+    assert_eq!(matrix, reference);
+    assert!(workspace.retained_bytes() > 0);
+
+    // Reusing the workspace on an already-weak-Popov input preserves it.
+    let before_bytes = workspace.retained_bytes();
+    matrix
+        .reduce_weak_popov_scratch(&[2, 0], &mut workspace)
+        .unwrap();
+    assert_eq!(matrix, reference);
+    assert_eq!(workspace.retained_bytes(), before_bytes);
+
+    // `assign_entry` and `clear_entries` preserve buffer capacity and bounds checks.
+    let target = poly!(Gf8B [7 5 3]);
+    let old_cap = matrix
+        .entry(1, 1)
+        .unwrap()
+        .retained_capacity_bytes()
+        .max(target.as_packed().len());
+    matrix.assign_entry(1, 1, &target).unwrap();
+    assert_eq!(matrix.entry(1, 1).unwrap(), &target);
+    assert_eq!(
+        matrix.assign_entry(3, 0, &target).unwrap_err(),
+        MatrixError::IndexOutOfBounds {
+            row: 3,
+            column: 0,
+            rows: 3,
+            columns: 2,
+        }
+    );
+    matrix.clear_entries();
+    assert!(matrix.entry(1, 1).unwrap().is_zero());
+    assert!(matrix.entry(1, 1).unwrap().retained_capacity_bytes() >= old_cap);
+
+    // Odd-characteristic matrix reduction through workspace.
+    let mut odd_ws = ReductionWorkspace::<Mersenne31>::new();
+    let mut odd_mat = PolynomialMatrix::from_entries(
+        2,
+        2,
+        vec![
+            Polynomial::from_coefficients(&[p(3), p(2)]).unwrap(),
+            Polynomial::from_coefficients(&[p(1)]).unwrap(),
+            Polynomial::from_coefficients(&[p(5), p(1)]).unwrap(),
+            Polynomial::from_coefficients(&[p(2)]).unwrap(),
+        ],
+    )
+    .unwrap();
+    let mut odd_ref = odd_mat.clone();
+    odd_mat
+        .reduce_weak_popov_scratch(&[0, 1], &mut odd_ws)
+        .unwrap();
+    odd_ref.reduce_weak_popov(&[0, 1]).unwrap();
+    assert_eq!(odd_mat, odd_ref);
+
+    assert_eq!(
+        odd_mat
+            .reduce_weak_popov_scratch(&[0], &mut odd_ws)
+            .unwrap_err(),
+        MatrixError::ShiftCount {
+            columns: 2,
+            shifts: 1,
+        }
     );
 }
 extern crate alloc;

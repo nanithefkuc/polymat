@@ -15,9 +15,9 @@ The minimum supported Rust version is 1.93, edition 2024:
 
 ```toml
 [dependencies]
-polymat = "=1.0.2"
-fgf = "=4.3.2"
-poly-ring = "=2.1.2"
+polymat = "=1.1.0"
+fgf = "=4.5.0"
+poly-ring = "=2.3.0"
 ```
 
 Setting `default-features = false` on every dependency selects the `no_std`
@@ -25,9 +25,9 @@ plus `alloc` surface:
 
 ```toml
 [dependencies]
-polymat = { version = "=1.0.2", default-features = false }
-fgf = { version = "=4.3.2", default-features = false }
-poly-ring = { version = "=2.1.2", default-features = false }
+polymat = { version = "=1.1.0", default-features = false }
+fgf = { version = "=4.5.0", default-features = false }
+poly-ring = { version = "=2.3.0", default-features = false }
 ```
 
 ## Quick start
@@ -98,8 +98,9 @@ solution reports `Ok(None)`.
 | Feature | Effect |
 | --- | --- |
 | default | enables `std` and `simd` |
-| `std` | enables `fgf` runtime support |
-| `simd` | forwards to `fgf/simd`; implies `std` |
+| `std` | enables `fgf` and `poly-ring` runtime support |
+| `simd` | forwards to `fgf/simd` and `poly-ring/simd`; implies `std` |
+| `simd512` | forwards `simd512` across `fgf` and `poly-ring`; implies `simd` |
 | `internals` | re-export-only facade of reference controls, differential oracles, and slab workspace helpers; no compatibility promise |
 
 Without default features, the crate uses `no_std` plus `alloc`; there is no
@@ -108,7 +109,7 @@ separate allocation feature.
 ## Platforms and backends
 
 `polymat` supports all platforms and backends that `fgf` supports (with `simd`
-enabled; AVX-512 `v4x` is not forwarded):
+and `simd512` forwarding the `fgf` and `poly-ring` tiers):
 
 | Target | Backends (`default` / `simd`) | `--no-default-features` |
 | --- | --- | --- |

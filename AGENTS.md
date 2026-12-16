@@ -72,15 +72,16 @@ visibility-only re-export facade with no stability promise.
   Polynomial products, division, and evaluation remain in `poly-ring`.
 - **Dependencies & `no_std`:** Runtime deps are exact-pinned `fgf` and
   `poly-ring`. `default = ["std", "simd"]`; `simd` forwards `fgf/simd` and
-  implies `std`. Without defaults, `no_std` + `alloc`.
+  `poly-ring/simd` and implies `std`; `simd512` forwards `fgf/simd512` and
+  `poly-ring/simd512` and implies `simd`. Without defaults, `no_std` + `alloc`.
 
 ---
 
 ## Backends, Coverage & Benchmarks
 
-- **Dispatch & tiers:** `TIERS` is `v3_gfni_crypto v3 v2 scalar` (`v4x` omitted
-  because `polymat` does not forward `simd512`). `POLYMAT_REQUIRE_TIER` enforces
-  fail-closed tier resolution in `tests/tiers.rs`.
+- **Dispatch & tiers:** `TIERS` is `v3_gfni_crypto v3 v2 scalar`.
+  `POLYMAT_REQUIRE_TIER` enforces fail-closed tier resolution in
+  `tests/tiers.rs`.
 - **Coverage (`U7`):** `COV_IGNORE` is empty (≥95% line coverage). CI runs the
   `native` shard plus Intel SDE shard `v3_gfni_crypto` via
   `.github/scripts/sde-runner.sh` (`just _cover-shard` / `just _cover-merge`).

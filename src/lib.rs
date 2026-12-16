@@ -44,6 +44,6 @@ pub use kernel::{ExactSolution, MembershipWitness};
 pub use matrix::{MatrixError, PolynomialMatrix, ShiftPreparation};
 pub use normal::{HermiteForm, SmithForm};
 pub use reduction::{
-    PopovLeadingTerm, WeakPopovBasis, WeakPopovRow, WeakPopovScratch, weak_popov,
-    weak_popov_basis_scratch, weak_popov_scratch,
+    PopovLeadingTerm, ReductionWorkspace, WeakPopovBasis, WeakPopovRow, WeakPopovScratch,
+    weak_popov, weak_popov_basis_scratch, weak_popov_scratch,
 };

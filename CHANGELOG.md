@@ -6,6 +6,26 @@ records holding decisions and migration notes.
 
 ## [Unreleased]
 
+## [1.1.0] - 2026-12-15
+
+### Added
+
+- Opaque `ReductionWorkspace<F>` (`new`, `with_initial_width`, `retained_bytes`,
+  `Default`) and `PolynomialMatrix::reduce_weak_popov_scratch` for reusable
+  steady-state zero-allocation shifted weak-Popov reduction without exposing
+  internal slab types ([#15](https://github.com/nanithefkuc/polymat/issues/15)).
+- `PolynomialMatrix::assign_entry` and `PolynomialMatrix::clear_entries` for
+  in-place matrix entry population preserving retained buffer capacities
+  ([#15](https://github.com/nanithefkuc/polymat/issues/15)).
+- `simd512` feature forwarding `fgf/simd512` and `poly-ring/simd512`
+  ([#15](https://github.com/nanithefkuc/polymat/issues/15)).
+
+### Changed
+
+- Propagate `std` and `simd` to `poly-ring` alongside `fgf`, and pin
+  `fgf = "=4.5.0"` and `poly-ring = "=2.3.0"`
+  ([#15](https://github.com/nanithefkuc/polymat/issues/15)).
+
 ## [1.0.2] - 2026-12-09
 
 ### Changed

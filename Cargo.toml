@@ -1,6 +1,6 @@
 [package]
 name = "polymat"
-version = "1.0.2"
+version = "1.1.0"
 edition = "2024"
 rust-version = "1.93"
 license = "MIT"
@@ -24,15 +24,16 @@ include = [
 
 [features]
 default = ["std", "simd"]
-std = ["fgf/std"]
-simd = ["std", "fgf/simd"]
+std = ["fgf/std", "poly-ring/std"]
+simd = ["std", "fgf/simd", "poly-ring/simd"]
+simd512 = ["simd", "fgf/simd512", "poly-ring/simd512"]
 # Unstable implementation APIs for differential checks and experimentation.
 # This feature changes reachability only.
 internals = []
 
 [dependencies]
-fgf = { version = "=4.3.2", default-features = false }
-poly-ring = { version = "=2.1.2", default-features = false }
+fgf = { version = "=4.5.0", default-features = false }
+poly-ring = { version = "=2.3.0", default-features = false }
 
 [package.metadata.docs.rs]
 all-features = true

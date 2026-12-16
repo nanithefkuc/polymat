@@ -71,6 +71,49 @@ impl WeakPopovScratch {
     }
 }
 
+/// Caller-owned reusable workspace for shifted weak-Popov matrix reduction.
+///
+/// Retains the internal reduction schedule and packed row slab across calls, so
+/// repeated [`crate::PolynomialMatrix::reduce_weak_popov_scratch`] invocations on
+/// pre-sized matrices perform zero steady-state heap allocations without exposing
+/// internal slab types.
+#[derive(Debug)]
+pub struct ReductionWorkspace<F: FieldBuffer> {
+    pub(crate) inner: slab::SlabWorkspace<F>,
+}
+
+impl<F: FieldBuffer> ReductionWorkspace<F> {
+    /// Constructs an empty reduction workspace with tightly packed column
+    /// windows.
+    #[must_use]
+    pub fn new() -> Self {
+        Self {
+            inner: slab::SlabWorkspace::new(),
+        }
+    }
+
+    /// Constructs a reduction workspace whose column windows reserve at least
+    /// `initial_min_width` element lanes at load.
+    #[must_use]
+    pub fn with_initial_width(initial_min_width: usize) -> Self {
+        Self {
+            inner: slab::SlabWorkspace::with_initial_width(initial_min_width),
+        }
+    }
+
+    /// Returns the heap bytes currently retained by the workspace buffers.
+    #[must_use]
+    pub fn retained_bytes(&self) -> usize {
+        self.inner.retained_bytes()
+    }
+}
+
+impl<F: FieldBuffer> Default for ReductionWorkspace<F> {
+    fn default() -> Self {
+        Self::new()
+    }
+}
+
 /// One caller-owned polynomial row accepted by [`weak_popov`].
 ///
 /// Implementations expose polynomial degrees and coefficients and apply one

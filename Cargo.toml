@@ -32,8 +32,8 @@ simd512 = ["simd", "fgf/simd512", "poly-ring/simd512"]
 internals = []
 
 [dependencies]
-fgf = { version = "=4.5.0", default-features = false }
-poly-ring = { version = "=2.3.0", default-features = false }
+fgf = { version = "4.5.0", default-features = false }
+poly-ring = { version = "2.3.0", default-features = false }
 
 [package.metadata.docs.rs]
 all-features = true
@@ -59,7 +59,7 @@ name = "slab_zero_alloc"
 required-features = ["internals"]
 
 [dev-dependencies]
-criterion = { version = "=0.8.2", default-features = false, features = ["cargo_bench_support"] }
+criterion = { version = "0.8.2", default-features = false, features = ["cargo_bench_support"] }
 
 [[bench]]
 name = "basis"

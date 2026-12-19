@@ -6,12 +6,15 @@ records holding decisions and migration notes.
 
 ## [Unreleased]
 
+## [1.1.1] - 2026-12-19
+
 ### Changed
 
 - Relax `Cargo.toml` exact `=` dependency pins to three-component SemVer caret
   floors (`fgf = "4.5.0"`, `poly-ring = "2.3.0"`, dev-only
   `criterion = "0.8.2"`) so downstream crates unify cleanly across compatible
-  upstream releases ([#17](https://github.com/nanithefkuc/polymat/issues/17)).
+  upstream releases ([#17](https://github.com/nanithefkuc/polymat/issues/17),
+  [#18](https://github.com/nanithefkuc/polymat/pull/18)).
 
 ## [1.1.0] - 2026-12-15
 

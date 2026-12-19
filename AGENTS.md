@@ -26,6 +26,8 @@ run `just --list` for the exact recipe surface:
 - `just validate` / `just validate <check>` — full PR gate or single check
   (`lint`, `doc`, `deps`, `features`, `miri`, `coverage`, `coverage-html`,
   `msrv`, `cross`, `package`, `publish-dry`).
+- `just release-preflight <X.Y.Z> [BASE]` — advisory audit of `release:*`
+  Issues and open PRs (`U9`).
 - `just bench <mode> [ARGS]` — crate benchmarks (pin to `ETALE_CORE` under
   `etale-bench` per `B2`); modes in `scripts/bench.sh`.
 
@@ -70,10 +72,13 @@ visibility-only re-export facade with no stability promise.
 - **Private contiguous row slab:** Performs only module row ops via `fgf::ops`
   (shifted `mul_add`, `copy_within`, canonical zero-byte degree scans).
   Polynomial products, division, and evaluation remain in `poly-ring`.
-- **Dependencies & `no_std`:** Runtime deps are exact-pinned `fgf` and
-  `poly-ring`. `default = ["std", "simd"]`; `simd` forwards `fgf/simd` and
-  `poly-ring/simd` and implies `std`; `simd512` forwards `fgf/simd512` and
-  `poly-ring/simd512` and implies `simd`. Without defaults, `no_std` + `alloc`.
+- **Dependencies & `no_std`:** Runtime deps use three-component SemVer caret
+  floors for `fgf` and `poly-ring` (`U4`, zero `=` pins; single-copy
+  unification enforced in `just validate deps` and floors verified via
+  `-Z direct-minimal-versions`). `default = ["std", "simd"]`; `simd` forwards
+  `fgf/simd` and `poly-ring/simd` and implies `std`; `simd512` forwards
+  `fgf/simd512` and `poly-ring/simd512` and implies `simd`. Without defaults,
+  `no_std` + `alloc`.
 
 ---
 

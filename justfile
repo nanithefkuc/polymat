@@ -124,6 +124,10 @@ validate CHECK="all" *ARGS:
             ;;
     esac
 
+# Advisory pre-release audit of release-target Issues and open PRs (U9).
+release-preflight VERSION BASE="":
+    @bash scripts/release-preflight.sh "{{VERSION}}" "{{BASE}}"
+
 # Run crate benchmarks (run `just bench help` for modes; use under `etale-bench`).
 bench MODE="help" *ARGS:
     @scripts/bench.sh "{{MODE}}" {{ARGS}}

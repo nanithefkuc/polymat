@@ -6,6 +6,8 @@ records holding decisions and migration notes.
 
 ## [Unreleased]
 
+## [1.1.2] - 2026-12-21
+
 ### Changed
 
 - Eliminate inner-loop heap allocations in `mul_truncated_into`,

@@ -14,7 +14,7 @@ use poly_ring::poly::Polynomial;
 
 use crate::matrix::{MatrixError, PolynomialMatrix};
 
-use crate::normal::det::minor_2x2;
+use crate::normal::det::minor_2x2_into;
 use crate::reduction::popov::PolynomialScratch;
 
 /// Row-module membership of `target` in the rows of `basis`.
@@ -192,11 +192,31 @@ impl<F: FieldBuffer> PolynomialMatrix<F> {
         if (rows, columns) == (2, 3) {
             let at = |row, column| self.at(row, column);
             let mut scratch = PolynomialScratch::default();
-            let mut minors = [
-                minor_2x2(at(0, 1), at(0, 2), at(1, 1), at(1, 2), &mut scratch)?,
-                minor_2x2(at(0, 2), at(0, 0), at(1, 2), at(1, 0), &mut scratch)?,
-                minor_2x2(at(0, 0), at(0, 1), at(1, 0), at(1, 1), &mut scratch)?,
-            ];
+            let mut minors = [Polynomial::zero(), Polynomial::zero(), Polynomial::zero()];
+            minor_2x2_into(
+                at(0, 1),
+                at(0, 2),
+                at(1, 1),
+                at(1, 2),
+                &mut scratch.product,
+                &mut minors[0],
+            )?;
+            minor_2x2_into(
+                at(0, 2),
+                at(0, 0),
+                at(1, 2),
+                at(1, 0),
+                &mut scratch.product,
+                &mut minors[1],
+            )?;
+            minor_2x2_into(
+                at(0, 0),
+                at(0, 1),
+                at(1, 0),
+                at(1, 1),
+                &mut scratch.product,
+                &mut minors[2],
+            )?;
             if minors.iter().any(|minor| !minor.is_zero()) {
                 // The minors span the one-dimensional kernel of a
                 // full-rank input and generate a primitive basis once
@@ -277,20 +297,7 @@ impl<F: FieldBuffer> PolynomialMatrix<F> {
         let Some(reduced_witness) = reduced.membership_reduced_weak_popov(target, shifts)? else {
             return Ok(None);
         };
-        let mut quotients = alloc::vec![Polynomial::zero(); rows];
-        for (index, quotient) in reduced_witness.quotients.iter().enumerate() {
-            if quotient.is_zero() {
-                continue;
-            }
-            for (column, slot) in quotients.iter_mut().enumerate().take(rows) {
-                let entry = transform.entry(index, column).cloned().unwrap_or_default();
-                if entry.is_zero() {
-                    continue;
-                }
-                let contribution = entry.multiply(quotient)?;
-                slot.add_assign(&contribution)?;
-            }
-        }
+        let quotients = accumulate_quotients(&transform, &reduced_witness.quotients, rows)?;
         Ok(Some(MembershipWitness { quotients }))
     }
 
@@ -420,20 +427,7 @@ impl<F: FieldBuffer> PolynomialMatrix<F> {
             return Ok(None);
         };
         assert_eq!(witness.quotients.len(), columns);
-        let mut particular = alloc::vec![Polynomial::zero(); columns];
-        for (index, quotient) in witness.quotients.iter().enumerate() {
-            if quotient.is_zero() {
-                continue;
-            }
-            for (column, slot) in particular.iter_mut().enumerate().take(columns) {
-                let entry = transform.entry(index, column).cloned().unwrap_or_default();
-                if entry.is_zero() {
-                    continue;
-                }
-                let contribution = entry.multiply(quotient)?;
-                slot.add_assign(&contribution)?;
-            }
-        }
+        let particular = accumulate_quotients(&transform, &witness.quotients, columns)?;
         let kernel = self.right_kernel_weak_popov(shifts)?;
         Ok(Some(ExactSolution { particular, kernel }))
     }
@@ -551,6 +545,34 @@ struct RowPivot<F: FieldBuffer> {
     column: usize,
     degree: usize,
     coefficient: Elem<F>,
+}
+
+/// Maps reduced-basis `quotients` through unimodular `transform` into the
+/// original row coordinates without cloning matrix entries or allocating
+/// intermediate products.
+fn accumulate_quotients<F: FieldBuffer>(
+    transform: &PolynomialMatrix<F>,
+    quotients: &[Polynomial<F>],
+    size: usize,
+) -> Result<Vec<Polynomial<F>>, MatrixError> {
+    let mut mapped = alloc::vec![Polynomial::zero(); size];
+    let mut contribution = Polynomial::zero();
+    for (index, quotient) in quotients.iter().enumerate() {
+        if quotient.is_zero() {
+            continue;
+        }
+        let Some(row) = transform.row(index) else {
+            continue;
+        };
+        for (entry, slot) in row.iter().zip(mapped.iter_mut()).take(size) {
+            if entry.is_zero() {
+                continue;
+            }
+            entry.multiply_into(quotient, &mut contribution)?;
+            slot.add_assign(&contribution)?;
+        }
+    }
+    Ok(mapped)
 }
 
 fn leading_at<F: FieldBuffer>(

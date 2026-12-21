@@ -502,6 +502,11 @@ impl<F: FieldBuffer> PolynomialMatrix<F> {
             });
         }
         let mut staged = Self::zeros(self.rows, other.columns)?;
+        if bound == 0 {
+            *out = staged;
+            return Ok(());
+        }
+        let mut product = Polynomial::zero();
         for row in 0..self.rows {
             for inner in 0..self.columns {
                 let left = &self.entries[row * self.columns + inner];
@@ -515,10 +520,10 @@ impl<F: FieldBuffer> PolynomialMatrix<F> {
                     }
                     let target = &mut staged.entries[row * other.columns + column];
                     if bound == usize::MAX {
-                        let product = left.multiply(right)?;
+                        left.multiply_into(right, &mut product)?;
                         target.add_assign(&product)?;
                     } else {
-                        let product = left.multiply_truncated(right, bound)?;
+                        left.multiply_truncated_into(right, bound, &mut product)?;
                         target.add_assign(&product)?;
                         target.truncate(bound);
                     }

@@ -36,15 +36,21 @@ impl<F: FieldBuffer> PolynomialMatrix<F> {
         match rows {
             0 => Polynomial::one().map_err(MatrixError::Polynomial),
             1 => Ok(self.entry(0, 0).cloned().unwrap_or_default()),
-            2 => minor_2x2(
-                self.at(0, 0),
-                self.at(0, 1),
-                self.at(1, 0),
-                self.at(1, 1),
-                &mut scratch,
-            ),
+            2 => {
+                let mut total = Polynomial::zero();
+                minor_2x2_into(
+                    self.at(0, 0),
+                    self.at(0, 1),
+                    self.at(1, 0),
+                    self.at(1, 1),
+                    &mut scratch.product,
+                    &mut total,
+                )?;
+                Ok(total)
+            }
             3 => {
                 let mut total = Polynomial::zero();
+                let mut cofactor = Polynomial::zero();
                 let complementary = [[1, 2], [0, 2], [0, 1]];
                 for (column, sign) in [
                     (0, Elem::<F>::ONE),
@@ -52,18 +58,22 @@ impl<F: FieldBuffer> PolynomialMatrix<F> {
                     (2, Elem::<F>::ONE),
                 ] {
                     let [first, second] = complementary[column];
-                    let cofactor = minor_2x2(
+                    let head = self.at(0, column);
+                    if head.is_zero() {
+                        continue;
+                    }
+                    minor_2x2_into(
                         self.at(1, first),
                         self.at(1, second),
                         self.at(2, first),
                         self.at(2, second),
-                        &mut scratch,
+                        &mut scratch.product,
+                        &mut cofactor,
                     )?;
-                    if cofactor.is_zero() || self.at(0, column).is_zero() {
+                    if cofactor.is_zero() {
                         continue;
                     }
-                    self.at(0, column)
-                        .multiply_into(&cofactor, &mut scratch.product)?;
+                    head.multiply_into(&cofactor, &mut scratch.product)?;
                     total.add_scaled_assign(sign, &scratch.product)?;
                 }
                 Ok(total)
@@ -73,6 +83,8 @@ impl<F: FieldBuffer> PolynomialMatrix<F> {
                 // on columns (c0, c1) pairs with the complementary minor
                 // (d0, d1) on rows 2 and 3, signed by (-1)^(1 + c0 + c1).
                 let mut total = Polynomial::zero();
+                let mut top = Polynomial::zero();
+                let mut bottom = Polynomial::zero();
                 for (c0, c1, d0, d1) in [
                     (0, 1, 2, 3),
                     (0, 2, 1, 3),
@@ -81,21 +93,26 @@ impl<F: FieldBuffer> PolynomialMatrix<F> {
                     (1, 3, 0, 2),
                     (2, 3, 0, 1),
                 ] {
-                    let top = minor_2x2(
+                    minor_2x2_into(
                         self.at(0, c0),
                         self.at(0, c1),
                         self.at(1, c0),
                         self.at(1, c1),
-                        &mut scratch,
+                        &mut scratch.product,
+                        &mut top,
                     )?;
-                    let bottom = minor_2x2(
+                    if top.is_zero() {
+                        continue;
+                    }
+                    minor_2x2_into(
                         self.at(2, d0),
                         self.at(2, d1),
                         self.at(3, d0),
                         self.at(3, d1),
-                        &mut scratch,
+                        &mut scratch.product,
+                        &mut bottom,
                     )?;
-                    if top.is_zero() || bottom.is_zero() {
+                    if bottom.is_zero() {
                         continue;
                     }
                     top.multiply_into(&bottom, &mut scratch.product)?;
@@ -233,20 +250,22 @@ impl<F: FieldBuffer> PolynomialMatrix<F> {
     }
 }
 
-/// Returns `a * d - b * c`, the determinant of a 2-by-2 polynomial block.
-pub(crate) fn minor_2x2<F: FieldBuffer>(
+/// Writes `a * d - b * c`, the determinant of a 2-by-2 polynomial block, into
+/// `out`, reusing `product` as scratch.
+pub(crate) fn minor_2x2_into<F: FieldBuffer>(
     a: &Polynomial<F>,
     b: &Polynomial<F>,
     c: &Polynomial<F>,
     d: &Polynomial<F>,
-    scratch: &mut PolynomialScratch<F>,
-) -> Result<Polynomial<F>, MatrixError> {
-    a.multiply_into(d, &mut scratch.sum)?;
-    b.multiply_into(c, &mut scratch.product)?;
-    scratch
-        .sum
-        .add_scaled_assign(Elem::<F>::ONE.neg(), &scratch.product)?;
-    Ok(core::mem::replace(&mut scratch.sum, Polynomial::zero()))
+    product: &mut Polynomial<F>,
+    out: &mut Polynomial<F>,
+) -> Result<(), MatrixError> {
+    a.multiply_into(d, out)?;
+    if !b.is_zero() && !c.is_zero() {
+        b.multiply_into(c, product)?;
+        out.add_scaled_assign(Elem::<F>::ONE.neg(), product)?;
+    }
+    Ok(())
 }
 
 /// Returns the Leibniz determinant of a tiny square matrix: the signed

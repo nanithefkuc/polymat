@@ -1,24 +1,24 @@
 The benchmark campaign pairs Willow Cove and Golden Cove on the same source
-revision and published dependency pins. Units are in the headers.
+revision and resolved dependencies. Units are in the headers.
 
 ## Environment
 
 | Host | CPU | OS | Rust | Pinned CPU |
 | --- | --- | --- | --- | --- |
-| Willow Cove | Intel Core i5-1135G7 | Arch Linux, Linux 7.2.7 | 1.98.1 | 3, isolated |
-| Golden Cove | Intel Core i7-12700K | CachyOS, Linux 7.2.6-1-cachyos | 1.98.1 | 8, isolated |
+| Willow Cove | Intel Core i5-1135G7 | Arch Linux, Linux 7.2.7 | 1.100.1 | 3, isolated |
+| Golden Cove | Intel Core i7-12700K | CachyOS, Linux 7.2.6-1-cachyos | 1.100.1 | 8, isolated |
 
 | Setting | Value |
 | --- | --- |
-| Crate | `polymat` `perf/det-and-kernel` (built on `v1.0.0`, same source on both hosts) |
-| Dependencies | `fgf` `=4.2.1`; `poly-ring` `=2.1.0`; `gfm` `=2.1.1`; Criterion `=0.8.2` |
+| Crate | `polymat` `1.1.1` (Issue `#20` working tree, same source on both hosts) |
+| Dependencies | `fgf` `4.5.0`; `poly-ring` `2.4.0`; `gfm` `2.2.4`; Criterion `0.8.2` |
 | Build | `--all-features`, no custom `RUSTFLAGS`; `poly-ring` runs without `fft` |
-| Execution | `taskset` process affinity on each host's isolated CPU |
-| Backends | `fgf::backend_for` reports `V3GfniCrypto` for `GF(2^8)` and `GF(2^16)`, and `V3` for `Mersenne31` |
-| Self sampling | Median of three `--quick --noplot` Criterion rounds per host |
-| Paired ratios | Median (min–max) of three per-round `public/reference` or `warm/reference` ratios |
-| FLINT harness | FLINT 3.6.0; median of five interleaved rounds on each host (`Mersenne31`, mod `2147483647`) |
-| Correctness | `slab` and `tiers` integration suites passed on both hosts before timing |
+| Execution | Exclusive CPU lock with `taskset` affinity on each host's isolated CPU, `RAYON_NUM_THREADS=1`, `setarch -R` |
+| Backends | `fgf::backend_for` reports `V4x` on Willow Cove (`GF(2^8)`, `GF(2^16)`, and `Mersenne31`); on Golden Cove it reports `V3GfniCrypto` (`GF(2^8)` and `GF(2^16)`) and `V3` (`Mersenne31`) |
+| Self sampling | Median of three interleaved `--bench --quick --noplot` Criterion rounds per host |
+| Paired ratios | Ratio of the candidate median to the `internals` reference median (`target/reference`) from the same session |
+| FLINT harness | Prior `v1.0.0` baseline only (FLINT 3.6.0, `Mersenne31`, mod `2147483647`); not re-run in this session because `external/flint-comp/Cargo.toml` still pins `fgf = "=4.3.2"` |
+| Correctness | Full test suite (`150` tests) and strict tier sweep (`v3_gfni_crypto`, `v3`, `v2`, `scalar`) passed on both hosts |
 
 ## Basis operations
 
@@ -30,56 +30,59 @@ medians in nanoseconds.
 
 | Workload | Field | Time (ns) |
 | --- | --- | ---: |
-| `weak_popov` 3x4 shifts 0,3,6,9 | GF(2^8) | 895/460 |
-| `approximant` 4x3 orders 4,3,5 | GF(2^8) | 7909/4315 |
-| `interpolation` 3x4 multiplicities 4,3,4 | GF(2^8) | 6225/3274 |
-| `membership-unreduced` 3x4 shifts 0,3,6,9 | GF(2^8) | 2652/1408 |
-| `left-kernel-shifted` 3x4 shifts 0,1,2 | GF(2^8) | 1541/827 |
-| `pade-complete` order 4 denominator bound 1 | GF(2^8) | 1364/738 |
-| `simultaneous-pade` 3 series order 16 denominator bound 4 | GF(2^8) | 14917/7949 |
-| `gs-module` 4x4 n32 m2 ell3 shifts 0,10,20,30 | GF(2^8) | 20557/10665 |
-| `weak_popov` 3x4 shifts 0,3,6,9 | GF(2^16) | 3540/1929 |
-| `approximant` 4x3 orders 4,3,5 | GF(2^16) | 14518/7180 |
-| `interpolation` 3x4 multiplicities 4,3,4 | GF(2^16) | 14376/6996 |
-| `membership-unreduced` 3x4 shifts 0,3,6,9 | GF(2^16) | 12861/6861 |
-| `left-kernel-shifted` 3x4 shifts 0,1,2 | GF(2^16) | 1819/970 |
-| `pade-complete` order 4 denominator bound 1 | GF(2^16) | 1417/760 |
-| `simultaneous-pade` 3 series order 16 denominator bound 4 | GF(2^16) | 18390/9612 |
-| `gs-module` 4x4 n32 m2 ell3 shifts 0,10,20,30 | GF(2^16) | 28001/15233 |
+| `weak_popov` 3x4 shifts 0,3,6,9 | GF(2^8) | 891/465 |
+| `approximant` 4x3 orders 4,3,5 | GF(2^8) | 2741/1587 |
+| `interpolation` 3x4 multiplicities 4,3,4 | GF(2^8) | 4748/2572 |
+| `popov` 3x4 shifts 0,3,6,9 | GF(2^8) | 1761/936 |
+| `membership-unreduced` 3x4 shifts 0,3,6,9 | GF(2^8) | 2497/1361 |
+| `left-kernel-shifted` 3x4 shifts 0,1,2 | GF(2^8) | 1513/828 |
+| `pade-complete` order 4 denominator bound 1 | GF(2^8) | 1290/702 |
+| `simultaneous-pade` 3 series order 16 denominator bound 4 | GF(2^8) | 8277/5093 |
+| `gs-module` 4x4 n32 m2 ell3 shifts 0,10,20,30 | GF(2^8) | 20485/10690 |
+| `weak_popov` 3x4 shifts 0,3,6,9 | GF(2^16) | 3583/1913 |
+| `approximant` 4x3 orders 4,3,5 | GF(2^16) | 6519/3440 |
+| `interpolation` 3x4 multiplicities 4,3,4 | GF(2^16) | 8173/4126 |
+| `popov` 3x4 shifts 0,3,6,9 | GF(2^16) | 6620/3531 |
+| `membership-unreduced` 3x4 shifts 0,3,6,9 | GF(2^16) | 11890/6672 |
+| `left-kernel-shifted` 3x4 shifts 0,1,2 | GF(2^16) | 1821/964 |
+| `pade-complete` order 4 denominator bound 1 | GF(2^16) | 1338/692 |
+| `simultaneous-pade` 3 series order 16 denominator bound 4 | GF(2^16) | 11339/5618 |
+| `gs-module` 4x4 n32 m2 ell3 shifts 0,10,20,30 | GF(2^16) | 27486/14899 |
 
-## Row-slab and residual-window controls
+## Row-slab and PM-Basis controls
 
 The `reference/*` group in `benches/basis.rs` pairs the promoted public entry
 points (whole-span row slab for `reduce_weak_popov` / `reduce_weak_popov_tracked`,
-active-column residual window for `approximant_basis`) and warmed `SlabWorkspace`
-replays against the `internals` per-entry and `Polynomial::product_coefficient`
-scalar reference controls. Time cells show `reference/target` medians in
-microseconds; ratio cells show `target/reference` median (min–max).
+slab-backed divide-and-conquer PM-Basis for `approximant_basis`) and warmed
+`SlabWorkspace` replays against the `internals` per-entry and
+`Polynomial::product_coefficient` scalar reference controls. Time cells show
+`reference/target` medians in microseconds; ratio cells show
+`target/reference` computed from those medians.
 
-| Workload | Field | Arm | Willow Cove (µs) | Willow Cove ratio | Golden Cove (µs) | Golden Cove ratio |
-| --- | --- | --- | ---: | --- | ---: | --- |
-| `weak_popov` 3x4 | GF(2^8) | public | 3.23/3.23 | 1.003 (0.970–1.010) | 1.65/1.60 | 0.971 (0.966–0.998) |
-| `gs-module` n32 ell3 | GF(2^8) | public | 28.12/20.59 | 0.732 (0.727–0.738) | 14.21/10.72 | 0.754 (0.752–0.769) |
-| `gs-module` n32 ell3 | GF(2^8) | warm | 28.12/20.13 | 0.716 (0.713–0.724) | 14.21/10.46 | 0.734 (0.734–0.750) |
-| `tracked` 4x4 deg16 | GF(2^8) | public | 9.82/8.16 | 0.833 (0.829–0.834) | 5.22/4.31 | 0.828 (0.826–0.830) |
-| `tracked` 4x4 deg16 | GF(2^8) | warm | 9.82/7.59 | 0.775 (0.768–0.782) | 5.22/4.06 | 0.780 (0.772–0.783) |
-| `weak_popov` 3x4 | GF(2^16) | public | 7.03/4.02 | 0.573 (0.567–0.575) | 3.46/2.19 | 0.633 (0.630–0.634) |
-| `gs-module` n32 ell3 | GF(2^16) | public | 37.42/28.06 | 0.750 (0.747–0.751) | 20.50/15.26 | 0.744 (0.740–0.747) |
-| `gs-module` n32 ell3 | GF(2^16) | warm | 37.42/27.54 | 0.735 (0.735–0.742) | 20.50/15.06 | 0.734 (0.726–0.738) |
-| `gs-module` n128 ell3 | GF(2^16) | warm | 174.4/137.6 | 0.787 (0.784–0.795) | 97.44/76.28 | 0.787 (0.772–0.795) |
-| `padding-stress` n128 | GF(2^16) | warm | 25.23/26.46 | 1.050 (1.043–1.050) | 13.86/14.75 | 1.064 (1.060–1.080) |
-| `skewed-middle` 4x5 | GF(2^16) | warm | 4.56/3.12 | 0.686 (0.676–0.686) | 2.31/1.67 | 0.725 (0.722–0.727) |
-| `tracked` 4x4 deg16 | GF(2^16) | public | 29.73/16.46 | 0.554 (0.553–0.555) | 15.17/8.96 | 0.591 (0.589–0.594) |
-| `tracked` 4x4 deg16 | GF(2^16) | warm | 29.73/16.06 | 0.540 (0.536–0.545) | 15.17/8.72 | 0.578 (0.575–0.579) |
-| `prime` 4x4 deg16 | `Mersenne31` | warm | 39.47/36.52 | 0.926 (0.924–0.927) | 20.72/20.00 | 0.965 (0.965–0.968) |
-| `tracked` 4x4 deg16 | `Mersenne31` | public | 49.08/42.86 | 0.873 (0.873–0.877) | 25.14/23.32 | 0.927 (0.923–0.929) |
-| `tracked` 4x4 deg16 | `Mersenne31` | warm | 49.08/42.23 | 0.861 (0.859–0.861) | 25.14/22.87 | 0.910 (0.908–0.911) |
-| `approximant` 4x3 orders 16,16,16 | GF(2^8) | public | 30.01/33.58 | 1.119 (1.101–1.152) | 15.09/17.17 | 1.138 (1.117–1.166) |
-| `approximant` 4x3 orders 64,64,64 | GF(2^8) | public | 90.09/92.41 | 0.974 (0.959–1.026) | 46.71/47.77 | 1.023 (0.952–1.038) |
-| `approximant` 4x3 orders 16,16,16 | GF(2^16) | public | 65.41/62.12 | 0.949 (0.944–0.956) | 30.48/29.86 | 0.980 (0.978–0.983) |
-| `approximant` 4x3 orders 64,64,64 | GF(2^16) | public | 136.4/105.9 | 0.779 (0.774–0.787) | 68.60/55.01 | 0.801 (0.800–0.802) |
-| `approximant` 4x3 orders 16,16,16 | `Mersenne31` | public | 70.25/60.90 | 0.867 (0.862–0.871) | 33.27/30.43 | 0.914 (0.913–0.917) |
-| `approximant` 4x3 orders 64,64,64 | `Mersenne31` | public | 232.0/183.1 | 0.789 (0.786–0.789) | 112.3/93.55 | 0.828 (0.825–0.837) |
+| Workload | Field | Mode | Willow Cove (µs) | Willow Cove ratio | Golden Cove (µs) | Golden Cove ratio |
+| --- | --- | --- | ---: | ---: | ---: | ---: |
+| `weak_popov` 3x4 | GF(2^8) | public | 3.20/3.21 | 1.000 | 1.65/1.62 | 0.979 |
+| `gs-module` n32 ell3 | GF(2^8) | public | 42.77/20.47 | 0.479 | 13.88/10.70 | 0.771 |
+| `gs-module` n32 ell3 | GF(2^8) | warm | 42.77/20.06 | 0.469 | 13.88/10.44 | 0.752 |
+| `tracked` 4x4 deg16 | GF(2^8) | public | 9.60/8.06 | 0.839 | 4.82/4.24 | 0.879 |
+| `tracked` 4x4 deg16 | GF(2^8) | warm | 9.60/7.46 | 0.777 | 4.82/3.97 | 0.824 |
+| `weak_popov` 3x4 | GF(2^16) | public | 7.02/4.03 | 0.575 | 3.45/2.13 | 0.616 |
+| `gs-module` n32 ell3 | GF(2^16) | public | 45.86/27.63 | 0.602 | 20.35/14.95 | 0.735 |
+| `gs-module` n32 ell3 | GF(2^16) | warm | 45.86/27.12 | 0.591 | 20.35/14.67 | 0.721 |
+| `gs-module` n128 ell3 | GF(2^16) | warm | 184.7/122.9 | 0.665 | 97.33/74.97 | 0.770 |
+| `padding-stress` n128 | GF(2^16) | warm | 24.67/24.34 | 0.987 | 13.68/14.54 | 1.062 |
+| `skewed-middle` 4x5 | GF(2^16) | warm | 4.59/3.18 | 0.692 | 2.29/1.65 | 0.719 |
+| `tracked` 4x4 deg16 | GF(2^16) | public | 47.00/16.32 | 0.347 | 15.13/8.74 | 0.577 |
+| `tracked` 4x4 deg16 | GF(2^16) | warm | 47.00/15.84 | 0.337 | 15.13/8.55 | 0.565 |
+| `prime` 4x4 deg16 | `Mersenne31` | warm | 35.33/30.36 | 0.859 | 16.62/15.62 | 0.939 |
+| `tracked` 4x4 deg16 | `Mersenne31` | public | 43.41/37.33 | 0.860 | 20.27/18.92 | 0.933 |
+| `tracked` 4x4 deg16 | `Mersenne31` | warm | 43.41/36.53 | 0.842 | 20.27/18.54 | 0.914 |
+| `approximant` 4x3 orders 16,16,16 | GF(2^8) | public | 29.82/9.79 | 0.328 | 15.05/6.03 | 0.400 |
+| `approximant` 4x3 orders 64,64,64 | GF(2^8) | public | 125.6/61.48 | 0.490 | 47.72/26.27 | 0.551 |
+| `approximant` 4x3 orders 16,16,16 | GF(2^16) | public | 66.58/14.69 | 0.221 | 31.51/7.37 | 0.234 |
+| `approximant` 4x3 orders 64,64,64 | GF(2^16) | public | 173.9/86.52 | 0.497 | 71.69/39.84 | 0.556 |
+| `approximant` 4x3 orders 16,16,16 | `Mersenne31` | public | 69.17/28.18 | 0.407 | 29.23/13.87 | 0.475 |
+| `approximant` 4x3 orders 64,64,64 | `Mersenne31` | public | 221.1/132.7 | 0.600 | 98.71/64.93 | 0.658 |
 
 ## Competitors
 
@@ -88,14 +91,11 @@ against system FLINT 3.6.0 on matched `Mersenne31` inputs. FLINT is
 LGPL-licensed and participates only in this dev-only comparison; it is never
 vendored into the crate or its build and is not a runtime dependency.
 
-Each harness invocation opens with the control row (same `polymat` body in
-both arms) and validates every arm before timing. For `nullspace` 2x3,
-`polymat` returns a primitive shifted weak Popov Fq[x]-module basis while
-FLINT returns an Fq(x) nullspace basis, so validation checks annihilation,
-rank-nullity, and one-dimensional span agreement. Layout conversion and
-fixture construction stay outside timing; allocations performed by the public
-operation remain inside it. Cells are `Willow Cove/Golden Cove`
-median-of-five-round medians in microseconds:
+The rows below are retained from the prior `v1.0.0` campaign (`fgf` `=4.2.1`,
+`poly-ring` `=2.1.0`, `gfm` `=2.1.1`, Rust `1.98.1`, `V3` backend on both
+hosts) and were not re-measured in the Issue `#20` session because
+`external/flint-comp/Cargo.toml` still pins `fgf = "=4.3.2"`. Cells are
+`Willow Cove/Golden Cove` median-of-five-round medians in microseconds:
 
 | Comparison | Field | `polymat` (µs) | FLINT (µs) |
 | --- | --- | ---: | ---: |
@@ -105,6 +105,17 @@ median-of-five-round medians in microseconds:
 | `rank` 4x6 | `Mersenne31` | 1.87/1.02 | 21.79/10.36 |
 | `nullspace` 2x3 | `Mersenne31` | 4.62/2.44 | 2.27/1.06 |
 | `evaluate` 3x4 | `Mersenne31` | 0.707/0.331 | 0.920/0.451 |
+
+## Caveats & Measurement Details
+
+- Every Basis and Control row comes from three same-session interleaved
+  rounds (`base`/`cand` alternating order each round) under `setarch -R`,
+  `RAYON_NUM_THREADS=1`, and isolated CPU pinning.
+- Per-round spread checks stayed tight on all promoted changes; minor
+  sub-microsecond alignment shifts appear in unchanged `left-kernel-shifted`
+  and `weak_popov` clones (`reference` without clone/drop stayed flat).
+- The `external/flint-comp` comparison requires updating its `fgf` pin before
+  re-running against `polymat` `1.1.1`.
 
 ## Reproduction
 

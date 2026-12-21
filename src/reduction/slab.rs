@@ -22,7 +22,7 @@ use core::marker::PhantomData;
 use core::mem;
 
 use fgf::ops::mul_add;
-use fgf::{Elem, FieldBuffer};
+use fgf::{Elem, FieldBuffer, FieldElem};
 
 use crate::ReduceError;
 use crate::matrix::{MatrixError, PolynomialMatrix};
@@ -110,10 +110,21 @@ impl<F: FieldBuffer> SlabData<F> {
         self.layout(rows, &mut widths)?;
         for (row, entries) in (0..rows).filter_map(|row| Some((row, matrix.row(row)?))) {
             for (column, entry) in entries.iter().enumerate() {
+                let degree = entry.degree();
+                let live_bytes = degree.map_or(0, |deg| (deg + 1) * F::BYTES);
                 let packed = entry.as_packed();
+                debug_assert_eq!(
+                    packed.len(),
+                    live_bytes,
+                    "matrix entry must be canonically normalized"
+                );
+                debug_assert!(
+                    live_bytes <= self.col_widths[column] * F::BYTES,
+                    "matrix entry exceeds slab column width"
+                );
                 let start = self.cell_start(row, column);
-                self.data[start..start + packed.len()].copy_from_slice(packed);
-                self.degrees[row * self.columns + column] = entry.degree();
+                self.data[start..start + live_bytes].copy_from_slice(&packed[..live_bytes]);
+                self.degrees[row * self.columns + column] = degree;
             }
         }
         Ok(())
@@ -220,9 +231,23 @@ impl<F: FieldBuffer> SlabData<F> {
         let mut degrees = mem::take(&mut self.degrees);
         let prepared = reserve_exact(&mut degrees, rows * columns, None);
         self.degrees = degrees;
-        prepared?;
+        if let Err(error) = prepared {
+            self.col_offsets = offsets;
+            self.col_widths = mem::take(widths);
+            self.rows = 0;
+            self.columns = 0;
+            self.row_stride = 0;
+            return Err(error);
+        }
 
-        reserve_zeroed(&mut self.data, total)?;
+        if let Err(error) = reserve_zeroed(&mut self.data, total) {
+            self.col_offsets = offsets;
+            self.col_widths = mem::take(widths);
+            self.rows = 0;
+            self.columns = 0;
+            self.row_stride = 0;
+            return Err(error);
+        }
         self.col_offsets = offsets;
         self.col_widths = mem::take(widths);
         self.row_stride = stride;
@@ -305,11 +330,21 @@ impl<F: FieldBuffer> SlabData<F> {
                 let new_start = (row * stride + offsets[column]) * bytes;
                 let live =
                     self.degrees[row * columns + column].map_or(0, |degree| (degree + 1) * bytes);
-                if new_start != old_start {
+                let new_width_bytes = widths[column] * bytes;
+                let old_col_end = self
+                    .col_offsets
+                    .get(column + 1)
+                    .copied()
+                    .unwrap_or(old_stride);
+                debug_assert!(live <= (old_col_end - self.col_offsets[column]) * bytes);
+                debug_assert!(live <= new_width_bytes);
+                debug_assert!(new_start >= old_start);
+                debug_assert!(new_start + new_width_bytes <= total);
+                if live > 0 && new_start != old_start {
                     self.data
                         .copy_within(old_start..old_start + live, new_start);
                 }
-                self.data[new_start + live..new_start + widths[column] * bytes].fill(0);
+                self.data[new_start + live..new_start + new_width_bytes].fill(0);
             }
         }
         self.offset_spare = mem::replace(&mut self.col_offsets, offsets);
@@ -323,6 +358,9 @@ impl<F: FieldBuffer> SlabData<F> {
     ///
     /// The caller has already widened the layout for the shifted pivot row.
     fn update(&mut self, target: usize, pivot: usize, scale: Elem<F>, shift: usize) {
+        if scale.is_zero() {
+            return;
+        }
         let bytes = F::BYTES;
         let row_bytes = self.row_stride * bytes;
         let (target_row, pivot_row) = if target < pivot {
@@ -349,8 +387,19 @@ impl<F: FieldBuffer> SlabData<F> {
             return;
         };
         let last_degree = pivot_degrees[last].expect("a live column has a degree");
-        // Every pivot lane beyond a live degree is zero, so the span
-        // crosses column boundaries without carrying data.
+        for (column, &maybe_degree) in pivot_degrees.iter().enumerate() {
+            if let Some(pivot_degree) = maybe_degree {
+                debug_assert!(
+                    pivot_degree + shift < self.col_widths[column],
+                    "pivot cell must be widened before shifted update"
+                );
+            }
+        }
+        // Every pivot lane beyond a live degree is strictly zero, and widening
+        // keeps `degree + shift < col_widths[col]` for every live pivot column,
+        // so one contiguous `mul_add` span crosses column boundaries without
+        // corrupting neighboring columns and stops right at `last_degree` to
+        // avoid scanning the trailing zero tail.
         let span_start = self.col_offsets[first] * bytes;
         let span_end = (self.col_offsets[last] + last_degree + 1) * bytes;
         mul_add(
@@ -830,4 +879,156 @@ fn reduce_weak_popov_tracked_slab_in<F: FieldBuffer>(
     witness.write_to_matrix(&mut transform)?;
     basis.write_to_matrix(matrix)?;
     Ok(transform)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::matrix::reference::reduce_weak_popov_owned_reference;
+    use fgf::FiniteField;
+    use fgf::binary::{Polynomial as BinaryPoly, Rijndael16};
+    use fgf::extension::Extension;
+    use fgf::prime::{Goldilocks, Mersenne31};
+    use poly_ring::poly::Polynomial;
+
+    type Gf8B = FiniteField<2, 8, BinaryPoly<{ fgf::binary::AES }>>;
+    type Gf16 = FiniteField<2, 16, Extension<Rijndael16, 2>>;
+
+    fn assert_slab_padding_zeroed<F: FieldBuffer>(slab: &SlabData<F>) {
+        let bytes = F::BYTES;
+        assert_eq!(slab.data.len(), slab.rows * slab.row_stride * bytes);
+        assert_eq!(slab.degrees.len(), slab.rows * slab.columns);
+        for row in 0..slab.rows {
+            for col in 0..slab.columns {
+                let start = (row * slab.row_stride + slab.col_offsets[col]) * bytes;
+                let width_bytes = slab.col_widths[col] * bytes;
+                let live_bytes = match slab.degrees[row * slab.columns + col] {
+                    None => 0,
+                    Some(deg) => {
+                        assert!(deg < slab.col_widths[col]);
+                        let lead = start + deg * bytes;
+                        assert!(
+                            slab.data[lead..lead + bytes].iter().any(|&b| b != 0),
+                            "recorded leading lane is zero at ({row}, {col}) deg {deg}"
+                        );
+                        (deg + 1) * bytes
+                    }
+                };
+                assert!(
+                    slab.data[start + live_bytes..start + width_bytes]
+                        .iter()
+                        .all(|&b| b == 0),
+                    "nonzero padding byte beyond live degree at ({row}, {col})"
+                );
+            }
+        }
+    }
+
+    fn next_u64(state: &mut u64) -> u64 {
+        *state = state
+            .wrapping_mul(6_364_136_223_846_793_005)
+            .wrapping_add(1_442_695_040_888_963_407);
+        *state
+    }
+
+    fn sparse_random_matrix<F: FieldBuffer>(
+        rows: usize,
+        cols: usize,
+        seed: &mut u64,
+    ) -> PolynomialMatrix<F> {
+        let mut entries = Vec::with_capacity(rows * cols);
+        for row in 0..rows {
+            for col in 0..cols {
+                let r = next_u64(seed);
+                // Force wide middle columns, empty holes, and short tails to
+                // stress cross-column `mul_add` gap splitting and repitching.
+                let len = if col == 1 && row == 0 {
+                    40 + usize::try_from(r % 60).expect("mod 60 fits usize")
+                } else if r.is_multiple_of(3) {
+                    0
+                } else if r.is_multiple_of(5) {
+                    1 + usize::try_from(r % 4).expect("mod 4 fits usize")
+                } else {
+                    1 + usize::try_from(r % 24).expect("mod 24 fits usize")
+                };
+                let coeffs: Vec<Elem<F>> = (0..len)
+                    .map(|_| {
+                        let v = next_u64(seed);
+                        F::decode(&v.to_le_bytes()[..F::BYTES])
+                    })
+                    .collect();
+                entries.push(Polynomial::from_coefficients(&coeffs).unwrap());
+            }
+        }
+        PolynomialMatrix::from_entries(rows, cols, entries).unwrap()
+    }
+
+    fn check_sparse_slab<F: FieldBuffer + PartialEq>(seed: &mut u64) {
+        for initial_width in [0usize, 1, 8, 64] {
+            for trial in 0..6usize {
+                let rows = 3 + (trial % 3);
+                let cols = 3 + ((trial / 2) % 4);
+                let matrix = sparse_random_matrix::<F>(rows, cols, seed);
+                let shifts: Vec<usize> = (0..cols)
+                    .map(|_| usize::try_from(next_u64(seed) % 15).expect("mod 15 fits usize"))
+                    .collect();
+
+                let mut slab = SlabData::<F>::new();
+                slab.load_from_matrix(&matrix, initial_width).unwrap();
+                assert_slab_padding_zeroed(&slab);
+
+                // Exercise widening + repitch + shifted cross-column updates
+                // directly, verifying zero padding after every operation.
+                slab.widen_pivot_row(0, 11).unwrap();
+                assert_slab_padding_zeroed(&slab);
+                slab.update(1, 0, Elem::<F>::ZERO, 11);
+                assert_slab_padding_zeroed(&slab);
+                let scale = {
+                    let v = next_u64(seed);
+                    F::decode(&v.to_le_bytes()[..F::BYTES])
+                };
+                slab.update(1, 0, scale, 11);
+                assert_slab_padding_zeroed(&slab);
+                slab.widen_pivot_row(2, 3).unwrap();
+                assert_slab_padding_zeroed(&slab);
+                slab.update(0, 2, scale, 3);
+                assert_slab_padding_zeroed(&slab);
+
+                // Verify full reduction matches owned reference and keeps exact
+                // zero padding after every step.
+                let mut reference = matrix.clone();
+                reduce_weak_popov_owned_reference(&mut reference, &shifts).unwrap();
+                let mut ws = SlabWorkspace::<F>::with_initial_width(initial_width);
+                let mut candidate = matrix;
+                reduce_weak_popov_slab_scratch(&mut candidate, &shifts, &mut ws).unwrap();
+                assert_slab_padding_zeroed(&ws.basis);
+                assert_eq!(candidate, reference);
+            }
+        }
+    }
+
+    #[test]
+    fn slab_sparse_padding_invariants_hold_across_fields() {
+        let mut seed = 0xD1B5_4A32_D192_ED03u64;
+        check_sparse_slab::<Gf8B>(&mut seed);
+        check_sparse_slab::<Gf16>(&mut seed);
+        check_sparse_slab::<Mersenne31>(&mut seed);
+        check_sparse_slab::<Goldilocks>(&mut seed);
+    }
+
+    #[test]
+    fn slab_layout_failure_resets_dimensions_cleanly() {
+        let matrix = PolynomialMatrix::<Mersenne31>::identity(2).unwrap();
+        let mut slab = SlabData::<Mersenne31>::new();
+        slab.load_from_matrix(&matrix, 2).unwrap();
+        let mut widths = alloc::vec![usize::MAX / Mersenne31::BYTES; 1];
+        let err = slab.layout(1, &mut widths).unwrap_err();
+        assert!(matches!(err, MatrixError::AllocationFailed { .. }));
+        assert_eq!(slab.rows, 0);
+        assert_eq!(slab.columns, 0);
+        assert_eq!(slab.row_stride, 0);
+        // Subsequent valid load recovers cleanly.
+        slab.load_from_matrix(&matrix, 0).unwrap();
+        assert_slab_padding_zeroed(&slab);
+    }
 }

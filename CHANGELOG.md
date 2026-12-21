@@ -6,6 +6,21 @@ records holding decisions and migration notes.
 
 ## [Unreleased]
 
+### Changed
+
+- Eliminate inner-loop heap allocations in `mul_truncated_into`,
+  `canonicalize_popov` / `canonicalize_popov_tracked`, `is_weak_popov`,
+  `minor_2x2_into`, `membership_weak_popov`, and `solve_weak_popov` ([#20](https://github.com/nanithefkuc/polymat/issues/20)).
+- Replace `approximant_basis`'s sequential residual-window loop with a
+  slab-backed divide-and-conquer PM-Basis algorithm reusing slab storage
+  across recursion levels ([#20](https://github.com/nanithefkuc/polymat/issues/20)).
+- Replace `interpolation_basis`'s per-derivative Hasse loop with batched
+  Hasse-jet block updates (reusing `poly_ring::jet::JetPlan` above the
+  Horner threshold) ([#20](https://github.com/nanithefkuc/polymat/issues/20)).
+- Harden `SlabData` sparse padding across `load_from_matrix`, `layout`,
+  `repitch`, and `update` while keeping contiguous cross-column `mul_add` spans
+  up to `last_degree` ([#20](https://github.com/nanithefkuc/polymat/issues/20)).
+
 ## [1.1.1] - 2026-12-19
 
 ### Changed

@@ -139,17 +139,31 @@ impl<F: FieldBuffer> PolynomialMatrix<F> {
         if shifts.len() != columns {
             return false;
         }
+        if rows <= 1 || columns == 0 {
+            return true;
+        }
+        if columns <= 64 {
+            let mut seen = 0u64;
+            for row in 0..rows {
+                let key = self.leading_key(row, shifts).unwrap_or(None);
+                if let Some((_, column)) = key {
+                    let bit = 1u64 << column;
+                    if seen & bit != 0 {
+                        return false;
+                    }
+                    seen |= bit;
+                }
+            }
+            return true;
+        }
         let mut seen = alloc::vec![false; columns];
         for row in 0..rows {
             let key = self.leading_key(row, shifts).unwrap_or(None);
-            match key {
-                None => {}
-                Some((_, column)) => {
-                    if seen[column] {
-                        return false;
-                    }
-                    seen[column] = true;
+            if let Some((_, column)) = key {
+                if seen[column] {
+                    return false;
                 }
+                seen[column] = true;
             }
         }
         true
@@ -203,7 +217,9 @@ impl<F: FieldBuffer> PolynomialMatrix<F> {
             let Some((_, pivot_column)) = key else {
                 continue;
             };
-            let pivot_entry = self.entry(pivot, pivot_column).cloned().unwrap_or_default();
+            let Some(pivot_entry) = self.entry(pivot, pivot_column) else {
+                return false;
+            };
             if pivot_entry.leading_coefficient() != Some(Elem::<F>::ONE) {
                 return false;
             }
@@ -214,8 +230,11 @@ impl<F: FieldBuffer> PolynomialMatrix<F> {
                 if row == pivot {
                     continue;
                 }
-                let entry = self.entry(row, pivot_column).cloned().unwrap_or_default();
-                if entry.degree().is_some_and(|degree| degree >= pivot_degree) {
+                if self
+                    .entry(row, pivot_column)
+                    .and_then(Polynomial::degree)
+                    .is_some_and(|degree| degree >= pivot_degree)
+                {
                     return false;
                 }
             }
@@ -278,59 +297,7 @@ impl<F: FieldBuffer> PolynomialMatrix<F> {
     }
 
     fn canonicalize_popov(&mut self, shifts: &[usize]) -> Result<(), MatrixError> {
-        let mut scratch = PolynomialScratch::default();
-        loop {
-            let (rows, _) = self.shape();
-            let mut pivots: Vec<(usize, usize, usize)> = Vec::new();
-            for row in 0..rows {
-                if let Some((shifted, column)) = self.leading_key(row, shifts)? {
-                    let degree = self
-                        .entry(row, column)
-                        .and_then(Polynomial::degree)
-                        .unwrap_or(0);
-                    pivots.push((row, column, degree));
-                    let _ = shifted;
-                }
-            }
-            // Monic normalization first: scaling preserves shifted degrees.
-            let mut changed = false;
-            for &(row, column, _) in &pivots {
-                if self.scale_pivot_monic(row, column, None)? {
-                    changed = true;
-                }
-            }
-            if changed {
-                continue;
-            }
-            // Column reduction: eliminate entries at or above pivot degree.
-            let mut reduced = false;
-            for &(pivot, pivot_column, pivot_degree) in &pivots {
-                if self
-                    .entry(pivot, pivot_column)
-                    .is_none_or(Polynomial::is_zero)
-                {
-                    continue;
-                }
-                for row in 0..rows {
-                    if row == pivot {
-                        continue;
-                    }
-                    if self.reduce_row_against_pivot(
-                        row,
-                        pivot,
-                        pivot_column,
-                        pivot_degree,
-                        None,
-                        &mut scratch,
-                    )? {
-                        reduced = true;
-                    }
-                }
-            }
-            if !reduced {
-                return Ok(());
-            }
-        }
+        self.canonicalize_popov_inner(shifts, None)
     }
 
     fn apply_permutation_tracked(
@@ -355,10 +322,19 @@ impl<F: FieldBuffer> PolynomialMatrix<F> {
         shifts: &[usize],
         transform: &mut PolynomialMatrix<F>,
     ) -> Result<(), MatrixError> {
+        self.canonicalize_popov_inner(shifts, Some(transform))
+    }
+
+    fn canonicalize_popov_inner(
+        &mut self,
+        shifts: &[usize],
+        mut transform: Option<&mut PolynomialMatrix<F>>,
+    ) -> Result<(), MatrixError> {
+        let (rows, _) = self.shape();
         let mut scratch = PolynomialScratch::default();
+        let mut pivots: Vec<(usize, usize, usize)> = Vec::with_capacity(rows);
         loop {
-            let (rows, _) = self.shape();
-            let mut pivots: Vec<(usize, usize, usize)> = Vec::new();
+            pivots.clear();
             for row in 0..rows {
                 if let Some((_, column)) = self.leading_key(row, shifts)? {
                     let degree = self
@@ -368,15 +344,17 @@ impl<F: FieldBuffer> PolynomialMatrix<F> {
                     pivots.push((row, column, degree));
                 }
             }
+            // Monic normalization first: scaling preserves shifted degrees.
             let mut changed = false;
             for &(row, column, _) in &pivots {
-                if self.scale_pivot_monic(row, column, Some(transform))? {
+                if self.scale_pivot_monic(row, column, transform.as_deref_mut()) {
                     changed = true;
                 }
             }
             if changed {
                 continue;
             }
+            // Column reduction: eliminate entries at or above pivot degree.
             let mut reduced = false;
             for &(pivot, pivot_column, pivot_degree) in &pivots {
                 if self
@@ -394,7 +372,7 @@ impl<F: FieldBuffer> PolynomialMatrix<F> {
                         pivot,
                         pivot_column,
                         pivot_degree,
-                        Some(transform),
+                        transform.as_deref_mut(),
                         &mut scratch,
                     )? {
                         reduced = true;
@@ -407,45 +385,43 @@ impl<F: FieldBuffer> PolynomialMatrix<F> {
         }
     }
 
-    /// Scales one pivot row to monic, mirroring into `transform` when given.
+    /// Scales one pivot row to monic in place, mirroring into `transform` when
+    /// given.
     ///
     /// Returns whether the row changed.
-    ///
-    /// # Errors
-    ///
-    /// Returns [`MatrixError::IndexOutOfBounds`] for out-of-bounds pivot
-    /// coordinates.
     fn scale_pivot_monic(
         &mut self,
         row: usize,
         column: usize,
         transform: Option<&mut PolynomialMatrix<F>>,
-    ) -> Result<bool, MatrixError> {
-        let entry = self.entry(row, column).cloned().unwrap_or_default();
-        let Some(leading) = entry.leading_coefficient() else {
-            return Ok(false);
+    ) -> bool {
+        let Some(leading) = self
+            .entry(row, column)
+            .and_then(Polynomial::leading_coefficient)
+        else {
+            return false;
         };
         if leading == Elem::<F>::ONE {
-            return Ok(false);
+            return false;
         }
         let inverse = leading.inv();
-        let (_, columns) = self.shape();
-        for other in 0..columns {
-            let target = self.entry(row, other).cloned().unwrap_or_default();
-            let mut scaled = target.clone();
-            scaled.scale_assign(inverse);
-            self.set_entry(row, other, scaled)?;
-        }
-        if let Some(transform) = transform {
-            let (rows, _) = transform.shape();
-            for other in 0..rows {
-                let target = transform.entry(row, other).cloned().unwrap_or_default();
-                let mut scaled = target.clone();
-                scaled.scale_assign(inverse);
-                transform.set_entry(row, other, scaled)?;
+        if let Some(entries) = self.row_mut(row) {
+            for entry in entries {
+                if !entry.is_zero() {
+                    entry.scale_assign(inverse);
+                }
             }
         }
-        Ok(true)
+        if let Some(transform) = transform
+            && let Some(entries) = transform.row_mut(row)
+        {
+            for entry in entries {
+                if !entry.is_zero() {
+                    entry.scale_assign(inverse);
+                }
+            }
+        }
+        true
     }
 
     /// Reduces one row against a pivot row, mirroring into `transform` when
@@ -504,5 +480,24 @@ impl<F: FieldBuffer> PolynomialMatrix<F> {
             }
         }
         Ok(true)
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use fgf::prime::Mersenne31;
+
+    #[test]
+    fn is_weak_popov_handles_more_than_64_columns() {
+        let cols = 66usize;
+        let one = Polynomial::<Mersenne31>::one().unwrap();
+        let mut mat = PolynomialMatrix::<Mersenne31>::zeros(3, cols).unwrap();
+        mat.set_entry(0, 0, one.clone()).unwrap();
+        mat.set_entry(1, 65, one.clone()).unwrap();
+        let shifts = alloc::vec![0usize; cols];
+        assert!(mat.is_weak_popov(&shifts));
+        mat.set_entry(2, 65, one).unwrap();
+        assert!(!mat.is_weak_popov(&shifts));
     }
 }

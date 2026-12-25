@@ -6,6 +6,30 @@ records holding decisions and migration notes.
 
 ## [Unreleased]
 
+### Added
+
+- Workspace-staged weak-Popov reduction, cached leading-term inspection, and
+  selective row export on opaque `ReductionWorkspace<F>`:
+  `reduce_weak_popov`, `reduced_shape`, `row_leading_term`,
+  `leading_row_for_column`, `min_shifted_row`, `row_nonzero_len`,
+  `export_row_into`, and `export_row_prefix_into`.
+- `PolynomialMatrix::reduce_weak_popov_min_row_into` convenience wrapper for
+  reducing inside a reusable workspace and exporting only the row minimizing
+  `(shifted_degree, leading_column)`.
+  [#23](https://github.com/nanithefkuc/polymat/issues/23).
+
+### Changed
+
+- Implement `PolynomialMatrix::rank_weak_popov` over an internal
+  `ReductionWorkspace` without cloning the input matrix or exporting reduced
+  rows.
+
+### Fixed
+
+- Reset `SlabData` dimensions (`rows`, `columns`, `row_stride`) on every
+  `layout` and load-reservation failure path so failed loads never leave stale
+  dimensions beside empty layout vectors.
+
 ## [1.1.2] - 2026-12-21
 
 ### Changed

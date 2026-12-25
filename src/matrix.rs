@@ -11,7 +11,7 @@ use alloc::vec::Vec;
 use core::fmt;
 
 use crate::ReduceError;
-use crate::reduction::ReductionWorkspace;
+use crate::reduction::{PopovLeadingTerm, ReductionWorkspace};
 use fgf::{Elem, FieldBuffer};
 use poly_ring::poly::Polynomial;
 use poly_ring::{AllocationError, RemainderError};
@@ -581,7 +581,10 @@ impl<F: FieldBuffer> PolynomialMatrix<F> {
     /// Runs directly through the retained reduction slab without allocating a
     /// pre-scan buffer, so steady-state replays (including already-weak-Popov
     /// inputs) allocate no heap memory once `workspace` and entry buffers are
-    /// warmed.
+    /// warmed. Clears any staged inspection state on `workspace` without
+    /// populating per-row leading terms; use
+    /// [`ReductionWorkspace::reduce_weak_popov`] when inspecting leading terms
+    /// or exporting individual rows.
     ///
     /// # Errors
     ///
@@ -592,6 +595,51 @@ impl<F: FieldBuffer> PolynomialMatrix<F> {
         workspace: &mut ReductionWorkspace<F>,
     ) -> Result<(), MatrixError> {
         crate::reduction::slab::reduce_weak_popov_slab_scratch(self, shifts, &mut workspace.inner)
+    }
+
+    /// Reduces `self` inside `workspace` without modifying `self` and exports
+    /// only the nonzero row minimizing `(shifted_degree, leading_column)` into
+    /// `out`.
+    ///
+    /// Returns `Ok(None)` leaving `out` unchanged when the matrix has no rows,
+    /// no columns, or only zero entries. Shift-count and output-length checks
+    /// run before `workspace` or `out` is touched; reduction errors leave `out`
+    /// unchanged.
+    ///
+    /// # Errors
+    ///
+    /// Returns [`MatrixError::ShiftCount`] when `shifts` does not hold
+    /// exactly one entry per column, [`MatrixError::DimensionMismatch`] when
+    /// `out.len()` differs from the column count, [`MatrixError::Reduction`]
+    /// when the reduction fails validation or termination,
+    /// [`MatrixError::GeometryOverflow`] when the internal layout exceeds
+    /// `usize`, and [`MatrixError::AllocationFailed`] or
+    /// [`MatrixError::Polynomial`] when a buffer cannot be reserved.
+    pub fn reduce_weak_popov_min_row_into(
+        &self,
+        shifts: &[usize],
+        workspace: &mut ReductionWorkspace<F>,
+        out: &mut [Polynomial<F>],
+    ) -> Result<Option<PopovLeadingTerm>, MatrixError> {
+        if shifts.len() != self.columns {
+            return Err(MatrixError::ShiftCount {
+                columns: self.columns,
+                shifts: shifts.len(),
+            });
+        }
+        if out.len() != self.columns {
+            return Err(MatrixError::DimensionMismatch {
+                context: "weak Popov min-row output length",
+                expected: self.columns,
+                found: out.len(),
+            });
+        }
+        workspace.reduce_weak_popov(self, shifts)?;
+        let Some((row, leading)) = workspace.min_shifted_row() else {
+            return Ok(None);
+        };
+        workspace.export_row_into(row, out)?;
+        Ok(Some(leading))
     }
 
     /// Reduces the rows with an explicit unimodular transformation witness.

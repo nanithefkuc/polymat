@@ -11,6 +11,7 @@ mod congruence;
 mod interpolation;
 mod kernel;
 mod matrix;
+mod min_row;
 mod normal;
 mod popov;
 mod reduction;

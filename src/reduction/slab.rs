@@ -23,10 +23,13 @@ use core::mem;
 
 use fgf::ops::mul_add;
 use fgf::{Elem, FieldBuffer, FieldElem};
+use poly_ring::poly::Polynomial;
 
 use crate::ReduceError;
 use crate::matrix::{MatrixError, PolynomialMatrix};
-use crate::reduction::{WeakPopovBasis, WeakPopovScratch, reduce_owned_basis_scratch};
+use crate::reduction::{
+    PopovLeadingTerm, WeakPopovBasis, WeakPopovScratch, reduce_owned_basis_scratch,
+};
 
 /// A polynomial matrix packed into one contiguous byte buffer.
 ///
@@ -99,6 +102,9 @@ impl<F: FieldBuffer> SlabData<F> {
         let mut widths = mem::take(&mut self.col_widths);
         if let Err(error) = reserve_exact(&mut widths, columns, initial_min_width.max(1)) {
             self.col_widths = widths;
+            self.rows = 0;
+            self.columns = 0;
+            self.row_stride = 0;
             return Err(error);
         }
         for entries in (0..rows).filter_map(|row| matrix.row(row)) {
@@ -141,6 +147,9 @@ impl<F: FieldBuffer> SlabData<F> {
         let mut widths = mem::take(&mut self.col_widths);
         if let Err(error) = reserve_exact(&mut widths, size, initial_width.max(1)) {
             self.col_widths = widths;
+            self.rows = 0;
+            self.columns = 0;
+            self.row_stride = 0;
             return Err(error);
         }
         self.layout(size, &mut widths)?;
@@ -197,6 +206,47 @@ impl<F: FieldBuffer> SlabData<F> {
         Ok(())
     }
 
+    /// Returns one past the rightmost nonzero column in `row`, or `0` for an
+    /// all-zero row.
+    fn row_nonzero_len(&self, row: usize) -> usize {
+        let start = row * self.columns;
+        let row_degrees = &self.degrees[start..start + self.columns];
+        row_degrees
+            .iter()
+            .rposition(Option::is_some)
+            .map_or(0, |index| index + 1)
+    }
+
+    /// Exports columns `0..out.len()` of `row` into `out`, reusing retained
+    /// entry capacities.
+    ///
+    /// Zero cells call [`Polynomial::set_zero`] to avoid unnecessary packed
+    /// assignment overhead while preserving buffer capacity.
+    ///
+    /// # Errors
+    ///
+    /// Returns [`MatrixError::Polynomial`] when widening an entry buffer fails.
+    fn export_row_range_into(
+        &self,
+        row: usize,
+        out: &mut [Polynomial<F>],
+    ) -> Result<(), MatrixError> {
+        debug_assert!(row < self.rows);
+        debug_assert!(out.len() <= self.columns);
+        let bytes = F::BYTES;
+        let row_degree_base = row * self.columns;
+        for (column, entry) in out.iter_mut().enumerate() {
+            match self.degrees[row_degree_base + column] {
+                None => entry.set_zero(),
+                Some(degree) => {
+                    let start = self.cell_start(row, column);
+                    entry.assign_packed(&self.data[start..start + (degree + 1) * bytes])?;
+                }
+            }
+        }
+        Ok(())
+    }
+
     fn degree(&self, row: usize, column: usize) -> Option<usize> {
         self.degrees[row * self.columns + column]
     }
@@ -225,6 +275,10 @@ impl<F: FieldBuffer> SlabData<F> {
             Ok(layout) => layout,
             Err(error) => {
                 self.col_offsets = offsets;
+                self.col_widths = mem::take(widths);
+                self.rows = 0;
+                self.columns = 0;
+                self.row_stride = 0;
                 return Err(error);
             }
         };
@@ -575,6 +629,8 @@ pub struct SlabWorkspace<F: FieldBuffer> {
     scratch: WeakPopovScratch,
     basis: SlabData<F>,
     witness: SlabData<F>,
+    row_leading: Vec<Option<PopovLeadingTerm>>,
+    reduced_valid: bool,
     initial_min_width: usize,
 }
 
@@ -596,6 +652,8 @@ impl<F: FieldBuffer> SlabWorkspace<F> {
             scratch: WeakPopovScratch::new(),
             basis: SlabData::new(),
             witness: SlabData::new(),
+            row_leading: Vec::new(),
+            reduced_valid: false,
             initial_min_width,
         }
     }
@@ -625,7 +683,182 @@ impl<F: FieldBuffer> SlabWorkspace<F> {
                     + slab.offset_spare.capacity())
                     * size_of::<usize>()
         }
-        self.scratch.retained_bytes() + slab(&self.basis) + slab(&self.witness)
+        self.scratch.retained_bytes()
+            + self.row_leading.capacity() * size_of::<Option<PopovLeadingTerm>>()
+            + slab(&self.basis)
+            + slab(&self.witness)
+    }
+
+    /// Clears cached reduction validity and per-row leading terms while
+    /// retaining allocated capacities.
+    fn invalidate(&mut self) {
+        self.reduced_valid = false;
+        self.row_leading.clear();
+    }
+
+    /// Loads `matrix` and reduces it inside this workspace without modifying
+    /// `matrix` or exporting rows.
+    pub(crate) fn reduce_matrix(
+        &mut self,
+        matrix: &PolynomialMatrix<F>,
+        shifts: &[usize],
+    ) -> Result<(), MatrixError> {
+        self.invalidate();
+        check_shift_count(matrix, shifts)?;
+        let (rows, _) = matrix.shape();
+        if self.row_leading.capacity() < rows {
+            self.row_leading
+                .try_reserve_exact(rows)
+                .map_err(|_| MatrixError::AllocationFailed { entries: rows })?;
+        }
+        let initial_min_width = self.initial_min_width;
+        let Self {
+            scratch,
+            basis,
+            row_leading,
+            reduced_valid,
+            ..
+        } = self;
+        basis.load_from_matrix(matrix, initial_min_width)?;
+        reduce_owned_basis_scratch::<F, _>(&mut SlabBasis { slab: basis }, shifts, scratch)?;
+        row_leading.resize(rows, None);
+        for (column, &slot) in scratch.leading_rows.iter().enumerate() {
+            let Some(row) = slot else {
+                continue;
+            };
+            let degree = basis
+                .degree(row, column)
+                .expect("leading row entry must be nonzero");
+            let shifted_degree = degree
+                .checked_add(shifts[column])
+                .expect("reduced leading term shifted degree must not overflow");
+            row_leading[row] = Some(PopovLeadingTerm {
+                degree,
+                column,
+                shifted_degree,
+            });
+        }
+        *reduced_valid = true;
+        Ok(())
+    }
+
+    pub(crate) fn reduced_shape(&self) -> (usize, usize) {
+        if self.reduced_valid {
+            (self.basis.rows, self.basis.columns)
+        } else {
+            (0, 0)
+        }
+    }
+
+    pub(crate) fn row_leading_term(&self, row: usize) -> Option<PopovLeadingTerm> {
+        if !self.reduced_valid {
+            return None;
+        }
+        self.row_leading.get(row).copied().flatten()
+    }
+
+    pub(crate) fn leading_row_for_column(
+        &self,
+        column: usize,
+    ) -> Option<(usize, PopovLeadingTerm)> {
+        if !self.reduced_valid || column >= self.basis.columns {
+            return None;
+        }
+        let row = (*self.scratch.leading_rows.get(column)?)?;
+        let term = self.row_leading.get(row).copied().flatten()?;
+        Some((row, term))
+    }
+
+    pub(crate) fn min_shifted_row(&self) -> Option<(usize, PopovLeadingTerm)> {
+        if !self.reduced_valid {
+            return None;
+        }
+        let mut best: Option<(usize, PopovLeadingTerm)> = None;
+        for &slot in &self.scratch.leading_rows[..self.basis.columns] {
+            let Some(row) = slot else {
+                continue;
+            };
+            let Some(term) = self.row_leading[row] else {
+                continue;
+            };
+            if best.is_none_or(|(_, current)| term.shifted_degree < current.shifted_degree) {
+                best = Some((row, term));
+            }
+        }
+        best
+    }
+
+    pub(crate) fn row_nonzero_len(&self, row: usize) -> Option<usize> {
+        if !self.reduced_valid || row >= self.basis.rows {
+            return None;
+        }
+        Some(self.basis.row_nonzero_len(row))
+    }
+
+    pub(crate) fn nonzero_row_count(&self) -> usize {
+        if !self.reduced_valid {
+            return 0;
+        }
+        self.scratch.leading_rows[..self.basis.columns]
+            .iter()
+            .filter(|slot| slot.is_some())
+            .count()
+    }
+
+    pub(crate) fn export_row_into(
+        &self,
+        row: usize,
+        out: &mut [Polynomial<F>],
+    ) -> Result<(), MatrixError> {
+        let (rows, columns) = self.reduced_shape();
+        if !self.reduced_valid || row >= rows {
+            return Err(MatrixError::IndexOutOfBounds {
+                row,
+                column: 0,
+                rows,
+                columns,
+            });
+        }
+        if out.len() != columns {
+            return Err(MatrixError::DimensionMismatch {
+                context: "slab row export length",
+                expected: columns,
+                found: out.len(),
+            });
+        }
+        self.basis.export_row_range_into(row, out)
+    }
+
+    pub(crate) fn export_row_prefix_into(
+        &self,
+        row: usize,
+        out: &mut [Polynomial<F>],
+    ) -> Result<(), MatrixError> {
+        let (rows, columns) = self.reduced_shape();
+        if !self.reduced_valid || row >= rows {
+            return Err(MatrixError::IndexOutOfBounds {
+                row,
+                column: 0,
+                rows,
+                columns,
+            });
+        }
+        if out.len() > columns {
+            return Err(MatrixError::DimensionMismatch {
+                context: "slab row prefix export length",
+                expected: columns,
+                found: out.len(),
+            });
+        }
+        let required = self.basis.row_nonzero_len(row);
+        if out.len() < required {
+            return Err(MatrixError::DimensionMismatch {
+                context: "slab row prefix export length",
+                expected: required,
+                found: out.len(),
+            });
+        }
+        self.basis.export_row_range_into(row, out)
     }
 }
 
@@ -758,6 +991,10 @@ pub fn reduce_weak_popov_slab<F: FieldBuffer>(
 /// calls; only a wider column window moves the cells inside the retained
 /// buffer.
 ///
+/// Clears any staged inspection state on `workspace` without populating
+/// per-row leading terms; use [`crate::ReductionWorkspace::reduce_weak_popov`]
+/// when inspecting leading terms or exporting individual rows.
+///
 /// A reduction failure leaves `matrix` unchanged; an allocation failure
 /// while writing back into `matrix` may leave it partially exported.
 ///
@@ -769,6 +1006,7 @@ pub fn reduce_weak_popov_slab_scratch<F: FieldBuffer>(
     shifts: &[usize],
     workspace: &mut SlabWorkspace<F>,
 ) -> Result<(), MatrixError> {
+    workspace.invalidate();
     check_shift_count(matrix, shifts)?;
     let initial_min_width = workspace.initial_min_width;
     let SlabWorkspace { scratch, basis, .. } = workspace;
@@ -861,6 +1099,7 @@ fn reduce_weak_popov_tracked_slab_in<F: FieldBuffer>(
     shifts: &[usize],
     workspace: &mut SlabWorkspace<F>,
 ) -> Result<PolynomialMatrix<F>, MatrixError> {
+    workspace.invalidate();
     check_shift_count(matrix, shifts)?;
     let (rows, _) = matrix.shape();
     let mut transform = PolynomialMatrix::zeros(rows, rows)?;
@@ -1027,8 +1266,52 @@ mod tests {
         assert_eq!(slab.rows, 0);
         assert_eq!(slab.columns, 0);
         assert_eq!(slab.row_stride, 0);
+        // Geometry error path resets dimensions too.
+        slab.load_from_matrix(&matrix, 2).unwrap();
+        let mut overflowing = alloc::vec![usize::MAX; 2];
+        let geo_err = slab.layout(1, &mut overflowing).unwrap_err();
+        assert!(matches!(geo_err, MatrixError::GeometryOverflow { .. }));
+        assert_eq!(slab.rows, 0);
+        assert_eq!(slab.columns, 0);
+        assert_eq!(slab.row_stride, 0);
         // Subsequent valid load recovers cleanly.
         slab.load_from_matrix(&matrix, 0).unwrap();
         assert_slab_padding_zeroed(&slab);
+    }
+
+    #[test]
+    fn tracked_reduction_invalidates_inspection_state() {
+        let mut matrix = PolynomialMatrix::<Mersenne31>::identity(2).unwrap();
+        let mut ws = SlabWorkspace::<Mersenne31>::new();
+        ws.reduce_matrix(&matrix, &[0, 0]).unwrap();
+        assert_eq!(ws.reduced_shape(), (2, 2));
+        assert!(ws.min_shifted_row().is_some());
+        assert_eq!(ws.nonzero_row_count(), 2);
+
+        reduce_weak_popov_tracked_slab_in(&mut matrix, &[0, 0], &mut ws).unwrap();
+        assert_eq!(ws.reduced_shape(), (0, 0));
+        assert_eq!(ws.min_shifted_row(), None);
+        assert_eq!(ws.row_leading_term(0), None);
+        assert_eq!(ws.leading_row_for_column(0), None);
+        assert_eq!(ws.row_nonzero_len(0), None);
+        assert_eq!(ws.nonzero_row_count(), 0);
+    }
+
+    #[test]
+    fn scratch_reduction_invalidates_inspection_state() {
+        let mut matrix = PolynomialMatrix::<Mersenne31>::identity(2).unwrap();
+        let mut ws = SlabWorkspace::<Mersenne31>::new();
+        ws.reduce_matrix(&matrix, &[0, 0]).unwrap();
+        assert_eq!(ws.reduced_shape(), (2, 2));
+        assert!(ws.min_shifted_row().is_some());
+        assert_eq!(ws.nonzero_row_count(), 2);
+
+        reduce_weak_popov_slab_scratch(&mut matrix, &[0, 0], &mut ws).unwrap();
+        assert_eq!(ws.reduced_shape(), (0, 0));
+        assert_eq!(ws.min_shifted_row(), None);
+        assert_eq!(ws.row_leading_term(0), None);
+        assert_eq!(ws.leading_row_for_column(0), None);
+        assert_eq!(ws.row_nonzero_len(0), None);
+        assert_eq!(ws.nonzero_row_count(), 0);
     }
 }

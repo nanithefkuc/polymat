@@ -15,6 +15,7 @@ use poly_ring::poly::Polynomial;
 use crate::matrix::{MatrixError, PolynomialMatrix};
 
 use crate::normal::det::minor_2x2_into;
+use crate::reduction::ReductionWorkspace;
 use crate::reduction::popov::PolynomialScratch;
 
 /// Row-module membership of `target` in the rows of `basis`.
@@ -44,9 +45,9 @@ impl<F: FieldBuffer> PolynomialMatrix<F> {
     /// input column, [`MatrixError::Reduction`] for reducer failures, and
     /// [`MatrixError::Polynomial`] for polynomial row-update failures.
     pub fn rank_weak_popov(&self, shifts: &[usize]) -> Result<usize, MatrixError> {
-        let mut reduced = self.clone();
-        reduced.reduce_weak_popov(shifts)?;
-        Ok(reduced.nonzero_row_count())
+        let mut workspace = ReductionWorkspace::new();
+        workspace.reduce_weak_popov(self, shifts)?;
+        Ok(workspace.inner.nonzero_row_count())
     }
 
     /// Returns the shifted row degree of every row, or `None` for a zero
@@ -430,12 +431,6 @@ impl<F: FieldBuffer> PolynomialMatrix<F> {
         let particular = accumulate_quotients(&transform, &witness.quotients, columns)?;
         let kernel = self.right_kernel_weak_popov(shifts)?;
         Ok(Some(ExactSolution { particular, kernel }))
-    }
-
-    fn nonzero_row_count(&self) -> usize {
-        (0..self.shape().0)
-            .filter(|&row| !self.row_is_zero(row))
-            .count()
     }
 
     fn row_is_zero(&self, row: usize) -> bool {

@@ -6,6 +6,8 @@ records holding decisions and migration notes.
 
 ## [Unreleased]
 
+## [1.2.0] - 2026-12-25
+
 ### Added
 
 - Workspace-staged weak-Popov reduction, cached leading-term inspection, and

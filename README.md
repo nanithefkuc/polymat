@@ -15,7 +15,7 @@ The minimum supported Rust version is 1.93, edition 2024:
 
 ```toml
 [dependencies]
-polymat = "1.1.1"
+polymat = "1.2.0"
 fgf = "4.5.0"
 poly-ring = "2.3.0"
 ```

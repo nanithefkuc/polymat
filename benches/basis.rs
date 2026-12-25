@@ -199,8 +199,226 @@ fn run_field<F: FieldBuffer + BinaryField>(criterion: &mut Criterion, name: &str
 fn basis(criterion: &mut Criterion) {
     run_field::<Gf8B>(criterion, "gf8");
     run_field::<Gf16>(criterion, "gf16");
+    min_row_export::run(criterion);
     #[cfg(feature = "internals")]
     reference_controls::run(criterion);
+}
+
+/// Paired comparison between full-matrix export (`reduce_weak_popov_scratch`
+/// plus scanning the exported matrix for the minimum shifted row) and
+/// single-row export (`reduce_weak_popov_min_row_into`) on lower-triangular
+/// GS-shaped modules.
+///
+/// Warm arms reset matrix entries outside the timed region so retained buffer
+/// capacities exclude upper-triangular allocation noise; cold arms clone the
+/// lower-triangular input (and pass a fresh zero output row) outside the timed
+/// region to reflect un-warmed export allocation savings.
+mod min_row_export {
+    use super::{Gf16, shifts};
+    use core::cell::RefCell;
+    use core::time::Duration;
+    use criterion::{BatchSize, BenchmarkId, Criterion};
+    use fgf::{Elem, FieldBuffer, FieldElem, binary::BinaryField};
+    use poly_ring::poly::Polynomial;
+    use polymat::{PolynomialMatrix, PopovLeadingTerm, ReductionWorkspace};
+    use std::hint::black_box;
+
+    fn gs_module_m2<F: FieldBuffer + BinaryField>(
+        points: usize,
+        received_degree: usize,
+        list_size: usize,
+    ) -> PolynomialMatrix<F> {
+        let size = list_size + 1;
+        let one = Elem::<F>::ONE;
+        let mut vanishing = Polynomial::<F>::one().unwrap();
+        for point in 0..points {
+            vanishing = vanishing
+                .multiply_x_plus(Elem::<F>::from_index(point as u128).unwrap())
+                .unwrap();
+        }
+        let received_coefficients: Vec<_> = (0..=received_degree)
+            .map(|degree| Elem::<F>::from_index((13 * degree as u128 + 7) % 251 + 1).unwrap())
+            .collect();
+        let received = Polynomial::from_coefficients(&received_coefficients).unwrap();
+        let received_squared = received.multiply(&received).unwrap();
+        let mut entries = vec![Polynomial::zero(); size * size];
+        entries[0] = vanishing.multiply(&vanishing).unwrap();
+        if size > 1 {
+            entries[size] = vanishing.multiply(&received).unwrap();
+            entries[size + 1] = vanishing;
+        }
+        for row in 2..size {
+            entries[row * size + (row - 2)] = received_squared.clone();
+            entries[row * size + row] = Polynomial::constant(one).unwrap();
+        }
+        PolynomialMatrix::from_entries(size, size, entries).unwrap()
+    }
+
+    fn reset_matrix<F: FieldBuffer>(target: &mut PolynomialMatrix<F>, source: &PolynomialMatrix<F>) {
+        target.clear_entries();
+        let (rows, columns) = source.shape();
+        for row in 0..rows {
+            for column in 0..columns {
+                target
+                    .assign_entry(row, column, source.entry(row, column).unwrap())
+                    .unwrap();
+            }
+        }
+    }
+
+    fn scan_min_shifted_row<F: FieldBuffer>(
+        matrix: &PolynomialMatrix<F>,
+        shifts: &[usize],
+    ) -> Option<(usize, PopovLeadingTerm)> {
+        let (rows, columns) = matrix.shape();
+        let mut best: Option<(usize, PopovLeadingTerm)> = None;
+        for row in 0..rows {
+            let entries = matrix.row(row)?;
+            let mut lead: Option<PopovLeadingTerm> = None;
+            for (column, (entry, &shift)) in entries.iter().take(columns).zip(shifts).enumerate() {
+                let Some(degree) = entry.degree() else {
+                    continue;
+                };
+                let shifted_degree = degree.checked_add(shift).unwrap();
+                let candidate = PopovLeadingTerm {
+                    degree,
+                    column,
+                    shifted_degree,
+                };
+                if lead.is_none_or(|cur| {
+                    (candidate.shifted_degree, candidate.column) > (cur.shifted_degree, cur.column)
+                }) {
+                    lead = Some(candidate);
+                }
+            }
+            let Some(term) = lead else {
+                continue;
+            };
+            if best.is_none_or(|(_, cur)| {
+                (term.shifted_degree, term.column) < (cur.shifted_degree, cur.column)
+            }) {
+                best = Some((row, term));
+            }
+        }
+        best
+    }
+
+    fn bench_pair<F: FieldBuffer + PartialEq>(
+        group: &mut criterion::BenchmarkGroup<'_, criterion::measurement::WallTime>,
+        label: &str,
+        module: &PolynomialMatrix<F>,
+        shifts: &[usize],
+    ) {
+        let columns = module.shape().1;
+        let mut ws = ReductionWorkspace::<F>::new();
+        let mut warm_mat = module.clone();
+        warm_mat.reduce_weak_popov_scratch(shifts, &mut ws).unwrap();
+        let (expected_row, expected_term) = scan_min_shifted_row(&warm_mat, shifts).unwrap();
+        let expected = warm_mat.row(expected_row).unwrap().to_vec();
+        reset_matrix(&mut warm_mat, module);
+
+        let mut warm_out = vec![Polynomial::zero(); columns];
+        let got = module
+            .reduce_weak_popov_min_row_into(shifts, &mut ws, &mut warm_out)
+            .unwrap();
+        assert_eq!(got, Some(expected_term));
+        assert_eq!(warm_out, expected);
+
+        let warm_cell = RefCell::new(warm_mat);
+        let ws_warm = RefCell::new(ws);
+        let out_cell = RefCell::new(warm_out);
+        group.bench_function(BenchmarkId::new(format!("{label}_warm"), "full_export"), |bencher| {
+            bencher.iter_batched(
+                || reset_matrix(&mut warm_cell.borrow_mut(), module),
+                |()| {
+                    let mut mat = warm_cell.borrow_mut();
+                    let mut ws = ws_warm.borrow_mut();
+                    mat.reduce_weak_popov_scratch(black_box(shifts), black_box(&mut ws))
+                        .unwrap();
+                    black_box(scan_min_shifted_row(&mat, black_box(shifts)));
+                },
+                BatchSize::PerIteration,
+            );
+        });
+        group.bench_function(
+            BenchmarkId::new(format!("{label}_warm"), "min_row_export"),
+            |bencher| {
+                bencher.iter_batched(
+                    || {
+                        for entry in out_cell.borrow_mut().iter_mut() {
+                            entry.set_zero();
+                        }
+                    },
+                    |()| {
+                        let mut ws = ws_warm.borrow_mut();
+                        let mut out = out_cell.borrow_mut();
+                        black_box(
+                            module
+                                .reduce_weak_popov_min_row_into(
+                                    black_box(shifts),
+                                    black_box(&mut ws),
+                                    black_box(&mut out),
+                                )
+                                .unwrap(),
+                        );
+                    },
+                    BatchSize::PerIteration,
+                );
+            },
+        );
+
+        let mut ws_cold = ws_warm.into_inner();
+        group.bench_function(BenchmarkId::new(format!("{label}_cold"), "full_export"), |bencher| {
+            bencher.iter_batched(
+                || module.clone(),
+                |mut work| {
+                    work.reduce_weak_popov_scratch(black_box(shifts), black_box(&mut ws_cold))
+                        .unwrap();
+                    black_box(scan_min_shifted_row(&work, black_box(shifts)));
+                },
+                BatchSize::SmallInput,
+            );
+        });
+        group.bench_function(
+            BenchmarkId::new(format!("{label}_cold"), "min_row_export"),
+            |bencher| {
+                bencher.iter_batched(
+                    || vec![Polynomial::zero(); columns],
+                    |mut out| {
+                        black_box(
+                            module
+                                .reduce_weak_popov_min_row_into(
+                                    black_box(shifts),
+                                    black_box(&mut ws_cold),
+                                    black_box(&mut out),
+                                )
+                                .unwrap(),
+                        );
+                    },
+                    BatchSize::SmallInput,
+                );
+            },
+        );
+    }
+
+    pub(super) fn run(criterion: &mut Criterion) {
+        let mut group = criterion.benchmark_group("min_row_export/gf16");
+        group.measurement_time(Duration::from_secs(2));
+
+        let gs32 = gs_module_m2::<Gf16>(32, 31, 3);
+        let s32 = shifts(4, 10);
+        bench_pair(&mut group, "gs_module_n32_ell3", &gs32, &s32);
+
+        let gs128 = gs_module_m2::<Gf16>(128, 127, 3);
+        let s128 = shifts(4, 40);
+        bench_pair(&mut group, "gs_module_n128_ell3", &gs128, &s128);
+
+        let gs64_l7 = gs_module_m2::<Gf16>(64, 63, 7);
+        let s64_l7 = shifts(8, 20);
+        bench_pair(&mut group, "gs_module_n64_ell7", &gs64_l7, &s64_l7);
+
+        group.finish();
+    }
 }
 
 /// Slab and reference-control benchmarks beside the promoted public paths.

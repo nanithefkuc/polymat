@@ -13,8 +13,10 @@ use core::cmp::Ordering;
 use alloc::vec::Vec;
 
 use fgf::{Elem, FieldBuffer, FieldElem};
+use poly_ring::poly::Polynomial;
 
 use crate::ReduceError;
+use crate::matrix::{MatrixError, PolynomialMatrix};
 
 pub(crate) mod popov;
 pub(crate) mod slab;
@@ -105,6 +107,111 @@ impl<F: FieldBuffer> ReductionWorkspace<F> {
     #[must_use]
     pub fn retained_bytes(&self) -> usize {
         self.inner.retained_bytes()
+    }
+
+    /// Reduces `matrix` to shifted weak Popov form inside this workspace
+    /// without modifying `matrix` or exporting rows.
+    ///
+    /// Inspection and selective row-export methods read the retained result
+    /// until the next reduction call. On failure, cached reduction metadata is
+    /// invalidated while buffer capacities remain retained for reuse.
+    ///
+    /// # Errors
+    ///
+    /// Returns [`MatrixError::ShiftCount`] when `shifts` does not hold
+    /// exactly one entry per column, [`MatrixError::Reduction`] when the
+    /// reduction fails validation or termination (including shifted-degree
+    /// overflow on single-row matrices), [`MatrixError::GeometryOverflow`]
+    /// when the internal layout exceeds `usize`, and
+    /// [`MatrixError::AllocationFailed`] when internal buffers cannot be
+    /// reserved.
+    pub fn reduce_weak_popov(
+        &mut self,
+        matrix: &PolynomialMatrix<F>,
+        shifts: &[usize],
+    ) -> Result<(), MatrixError> {
+        self.inner.reduce_matrix(matrix, shifts)
+    }
+
+    /// Returns the `(rows, columns)` shape of the currently staged reduced
+    /// matrix, or `(0, 0)` when empty or after a failed reduction.
+    #[must_use]
+    pub fn reduced_shape(&self) -> (usize, usize) {
+        self.inner.reduced_shape()
+    }
+
+    /// Returns the cached leading term of `row` in the staged reduced matrix,
+    /// or `None` when no valid reduction is staged, `row` is out of bounds, or
+    /// the row is zero.
+    #[must_use]
+    pub fn row_leading_term(&self, row: usize) -> Option<PopovLeadingTerm> {
+        self.inner.row_leading_term(row)
+    }
+
+    /// Returns the unique nonzero staged row whose leading column is `column`,
+    /// together with its leading term, or `None` when no valid reduction is
+    /// staged, `column` is out of bounds, or no row leads in `column`.
+    #[must_use]
+    pub fn leading_row_for_column(&self, column: usize) -> Option<(usize, PopovLeadingTerm)> {
+        self.inner.leading_row_for_column(column)
+    }
+
+    /// Returns the nonzero staged row minimizing `(shifted_degree, column)` in
+    /// `O(columns)` time, or `None` when no valid reduction is staged or every
+    /// row is zero.
+    ///
+    /// Equal shifted degrees between distinct rows select the smaller leading
+    /// column (whereas intra-row ties select the greater column).
+    #[must_use]
+    pub fn min_shifted_row(&self) -> Option<(usize, PopovLeadingTerm)> {
+        self.inner.min_shifted_row()
+    }
+
+    /// Returns one past the rightmost nonzero column in `row`, `Some(0)` for a
+    /// zero row, or `None` when no valid reduction is staged or `row` is out of
+    /// bounds.
+    #[must_use]
+    pub fn row_nonzero_len(&self, row: usize) -> Option<usize> {
+        self.inner.row_nonzero_len(row)
+    }
+
+    /// Exports all columns of staged `row` into `out`, reusing retained entry
+    /// capacities.
+    ///
+    /// Bounds and length checks run before `out` is mutated.
+    ///
+    /// # Errors
+    ///
+    /// Returns [`MatrixError::IndexOutOfBounds`] when no valid reduction is
+    /// staged or `row` is out of bounds, [`MatrixError::DimensionMismatch`]
+    /// when `out.len()` differs from the staged column count, and
+    /// [`MatrixError::Polynomial`] when widening an entry buffer fails.
+    pub fn export_row_into(
+        &self,
+        row: usize,
+        out: &mut [Polynomial<F>],
+    ) -> Result<(), MatrixError> {
+        self.inner.export_row_into(row, out)
+    }
+
+    /// Exports columns `0..out.len()` of staged `row` into `out`, rejecting any
+    /// nonzero trailing column beyond `out.len()`.
+    ///
+    /// Bounds, length, and trailing-zero checks run before `out` is mutated.
+    ///
+    /// # Errors
+    ///
+    /// Returns [`MatrixError::IndexOutOfBounds`] when no valid reduction is
+    /// staged or `row` is out of bounds, [`MatrixError::DimensionMismatch`]
+    /// when `out.len()` exceeds the staged column count or any column in
+    /// `out.len()..columns` is nonzero, and [`MatrixError::Polynomial`] when
+    /// widening an entry buffer fails.
+    pub fn export_row_prefix_into(
+        &self,
+        row: usize,
+        out: &mut [Polynomial<F>],
+    ) -> Result<(), MatrixError> {
+        self.inner.export_row_prefix_into(row, out)
     }
 }
 

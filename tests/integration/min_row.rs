@@ -49,7 +49,9 @@ fn manual_min_shifted_row<F: FieldBuffer>(
         let Some(term) = lead else {
             continue;
         };
-        if best.is_none_or(|(_, cur)| (term.shifted_degree, term.column) < (cur.shifted_degree, cur.column)) {
+        if best.is_none_or(|(_, cur)| {
+            (term.shifted_degree, term.column) < (cur.shifted_degree, cur.column)
+        }) {
             best = Some((row, term));
         }
     }
@@ -327,7 +329,10 @@ fn check_tie_breaking_and_errors<F: FieldBuffer + PartialEq>() {
     assert_eq!(exact_out, [poly_from::<F>(&[1, 0, 0, 1])]);
     let mut wider_out = sentinel::<F>(2);
     ws.export_row_prefix_into(0, &mut wider_out).unwrap();
-    assert_eq!(wider_out, [poly_from::<F>(&[1, 0, 0, 1]), Polynomial::zero()]);
+    assert_eq!(
+        wider_out,
+        [poly_from::<F>(&[1, 0, 0, 1]), Polynomial::zero()]
+    );
 
     // `export_row_into` checks length and bounds before mutating `out`.
     assert!(matches!(
@@ -386,7 +391,9 @@ fn check_tie_breaking_and_errors<F: FieldBuffer + PartialEq>() {
     assert_eq!(ws.reduced_shape(), (0, 0));
 
     // Multi-row degree overflow also invalidates workspace cleanly and recovers.
-    let overflow_err = ws.reduce_weak_popov(&tie_b, &[0, 0, usize::MAX]).unwrap_err();
+    let overflow_err = ws
+        .reduce_weak_popov(&tie_b, &[0, 0, usize::MAX])
+        .unwrap_err();
     assert!(matches!(
         overflow_err,
         MatrixError::Reduction(ReduceError::DegreeOverflow { .. })

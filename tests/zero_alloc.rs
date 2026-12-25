@@ -215,9 +215,7 @@ fn warmed_schedule_reduces_without_allocating() {
         .collect();
 
     // Warm workspace and output buffers.
-    mat_ws
-        .reduce_weak_popov(&staged_input, &[1, 0, 0])
-        .unwrap();
+    mat_ws.reduce_weak_popov(&staged_input, &[1, 0, 0]).unwrap();
     let (min_row, min_term) = mat_ws.min_shifted_row().unwrap();
     mat_ws.export_row_into(min_row, &mut row_out).unwrap();
     let expected_row = expected.row(min_row).unwrap().to_vec();

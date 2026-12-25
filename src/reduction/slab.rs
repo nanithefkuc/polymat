@@ -757,7 +757,10 @@ impl<F: FieldBuffer> SlabWorkspace<F> {
         self.row_leading.get(row).copied().flatten()
     }
 
-    pub(crate) fn leading_row_for_column(&self, column: usize) -> Option<(usize, PopovLeadingTerm)> {
+    pub(crate) fn leading_row_for_column(
+        &self,
+        column: usize,
+    ) -> Option<(usize, PopovLeadingTerm)> {
         if !self.reduced_valid || column >= self.basis.columns {
             return None;
         }

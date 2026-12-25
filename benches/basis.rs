@@ -254,7 +254,10 @@ mod min_row_export {
         PolynomialMatrix::from_entries(size, size, entries).unwrap()
     }
 
-    fn reset_matrix<F: FieldBuffer>(target: &mut PolynomialMatrix<F>, source: &PolynomialMatrix<F>) {
+    fn reset_matrix<F: FieldBuffer>(
+        target: &mut PolynomialMatrix<F>,
+        source: &PolynomialMatrix<F>,
+    ) {
         target.clear_entries();
         let (rows, columns) = source.shape();
         for row in 0..rows {
@@ -327,19 +330,22 @@ mod min_row_export {
         let warm_cell = RefCell::new(warm_mat);
         let ws_warm = RefCell::new(ws);
         let out_cell = RefCell::new(warm_out);
-        group.bench_function(BenchmarkId::new(format!("{label}_warm"), "full_export"), |bencher| {
-            bencher.iter_batched(
-                || reset_matrix(&mut warm_cell.borrow_mut(), module),
-                |()| {
-                    let mut mat = warm_cell.borrow_mut();
-                    let mut ws = ws_warm.borrow_mut();
-                    mat.reduce_weak_popov_scratch(black_box(shifts), black_box(&mut ws))
-                        .unwrap();
-                    black_box(scan_min_shifted_row(&mat, black_box(shifts)));
-                },
-                BatchSize::PerIteration,
-            );
-        });
+        group.bench_function(
+            BenchmarkId::new(format!("{label}_warm"), "full_export"),
+            |bencher| {
+                bencher.iter_batched(
+                    || reset_matrix(&mut warm_cell.borrow_mut(), module),
+                    |()| {
+                        let mut mat = warm_cell.borrow_mut();
+                        let mut ws = ws_warm.borrow_mut();
+                        mat.reduce_weak_popov_scratch(black_box(shifts), black_box(&mut ws))
+                            .unwrap();
+                        black_box(scan_min_shifted_row(&mat, black_box(shifts)));
+                    },
+                    BatchSize::PerIteration,
+                );
+            },
+        );
         group.bench_function(
             BenchmarkId::new(format!("{label}_warm"), "min_row_export"),
             |bencher| {
@@ -368,17 +374,20 @@ mod min_row_export {
         );
 
         let mut ws_cold = ws_warm.into_inner();
-        group.bench_function(BenchmarkId::new(format!("{label}_cold"), "full_export"), |bencher| {
-            bencher.iter_batched(
-                || module.clone(),
-                |mut work| {
-                    work.reduce_weak_popov_scratch(black_box(shifts), black_box(&mut ws_cold))
-                        .unwrap();
-                    black_box(scan_min_shifted_row(&work, black_box(shifts)));
-                },
-                BatchSize::SmallInput,
-            );
-        });
+        group.bench_function(
+            BenchmarkId::new(format!("{label}_cold"), "full_export"),
+            |bencher| {
+                bencher.iter_batched(
+                    || module.clone(),
+                    |mut work| {
+                        work.reduce_weak_popov_scratch(black_box(shifts), black_box(&mut ws_cold))
+                            .unwrap();
+                        black_box(scan_min_shifted_row(&work, black_box(shifts)));
+                    },
+                    BatchSize::SmallInput,
+                );
+            },
+        );
         group.bench_function(
             BenchmarkId::new(format!("{label}_cold"), "min_row_export"),
             |bencher| {
